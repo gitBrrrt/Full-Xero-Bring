@@ -1,0 +1,1379 @@
+local CoreGui = game:GetService("CoreGui")
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local Workspace = game:GetService("Workspace")
+local UserInputService = game:GetService("UserInputService")
+
+local LocalPlayer = Players.LocalPlayer
+LocalPlayer:SetAttribute("HerobrineBring", true)
+
+local WHITE = Color3.fromRGB(255, 255, 255)
+local PURPLE = Color3.fromRGB(35, 15, 55)
+
+-- ==================== ORIGINAL BRING ====================
+local blackHoleActive = false
+local autoTargetActive = false
+local targetPlayer = nil
+local humanoidRootPart = nil
+local DescendantAddedConnection = nil
+local CharacterAddedConnection = nil
+local DiedConnection = nil
+
+local Folder = Instance.new("Folder")
+Folder.Name = "HerobrineBringFolder"
+Folder.Parent = Workspace
+
+local AnchorPart = Instance.new("Part")
+AnchorPart.Name = "BringAnchor"
+AnchorPart.Anchored = true
+AnchorPart.CanCollide = false
+AnchorPart.Transparency = 1
+AnchorPart.Size = Vector3.new(0.1, 0.1, 0.1)
+AnchorPart.Parent = Folder
+
+local Attachment1 = Instance.new("Attachment")
+Attachment1.Parent = AnchorPart
+
+if not getgenv().Network then
+    getgenv().Network = {
+        BaseParts = {},
+        Velocity = Vector3.new(14.46262424, 14.46262424, 14.46262424)
+    }
+
+    getgenv().Network.RetainPart = function(PartToRetain)
+        if PartToRetain:IsA("BasePart") and PartToRetain:IsDescendantOf(Workspace) then
+            table.insert(getgenv().Network.BaseParts, PartToRetain)
+            PartToRetain.CustomPhysicalProperties = PhysicalProperties.new(0, 0, 0, 0, 0)
+            PartToRetain.CanCollide = false
+        end
+    end
+
+    LocalPlayer.ReplicationFocus = Workspace
+
+    RunService.Heartbeat:Connect(function()
+        pcall(function()
+            sethiddenproperty(LocalPlayer, "SimulationRadius", math.huge)
+        end)
+        if blackHoleActive then
+            for _, Part in pairs(getgenv().Network.BaseParts) do
+                if Part and Part:IsDescendantOf(Workspace) then
+                    Part.Velocity = getgenv().Network.Velocity
+                end
+            end
+        end
+    end)
+end
+
+local function ForcePart(v)
+    if v:IsA("BasePart") and not v.Anchored 
+       and not v.Parent:FindFirstChildOfClass("Humanoid") 
+       and not v.Parent:FindFirstChild("Head") 
+       and v.Name ~= "Handle" then
+        
+        if v:IsDescendantOf(LocalPlayer.Character) then return end
+        if v:GetAttribute("ThreeBallPart") then return end
+        if v:FindFirstAncestor("ThreeBallsFolder") then return end
+        
+        for _, x in ipairs(v:GetChildren()) do
+            if x:IsA("BodyMover") or x:IsA("RocketPropulsion") then
+                x:Destroy()
+            end
+        end
+        
+        if v:FindFirstChild("Attachment") then v.Attachment:Destroy() end
+        if v:FindFirstChild("AlignPosition") then v.AlignPosition:Destroy() end
+        if v:FindFirstChild("Torque") then v.Torque:Destroy() end
+        
+        getgenv().Network.RetainPart(v)
+        
+        local Torque = Instance.new("Torque", v)
+        Torque.Torque = Vector3.new(100000, 100000, 100000)
+        
+        local AlignPosition = Instance.new("AlignPosition", v)
+        local Attachment2 = Instance.new("Attachment", v)
+        
+        Torque.Attachment0 = Attachment2
+        AlignPosition.MaxForce = math.huge
+        AlignPosition.MaxVelocity = math.huge
+        AlignPosition.Responsiveness = 200
+        AlignPosition.Attachment0 = Attachment2
+        AlignPosition.Attachment1 = Attachment1
+    end
+end
+
+local stopTpa -- задается ниже
+
+local function StartBring()
+    if blackHoleActive then return end
+    if stopTpa then stopTpa() end -- Bring и TPA-Me не работают вместе
+    blackHoleActive = true
+    getgenv().Network.BaseParts = {}
+
+    for _, v in ipairs(Workspace:GetDescendants()) do
+        ForcePart(v)
+    end
+
+    if DescendantAddedConnection then DescendantAddedConnection:Disconnect() end
+    DescendantAddedConnection = Workspace.DescendantAdded:Connect(function(v)
+        if blackHoleActive then ForcePart(v) end
+    end)
+
+    task.spawn(function()
+        while blackHoleActive do
+            RunService.RenderStepped:Wait()
+            if humanoidRootPart and humanoidRootPart.Parent then
+                Attachment1.WorldCFrame = humanoidRootPart.CFrame
+            end
+        end
+    end)
+end
+
+local function StopBring()
+    blackHoleActive = false
+    autoTargetActive = false
+    if DescendantAddedConnection then DescendantAddedConnection:Disconnect() DescendantAddedConnection = nil end
+    if CharacterAddedConnection then CharacterAddedConnection:Disconnect() CharacterAddedConnection = nil end
+    if DiedConnection then DiedConnection:Disconnect() DiedConnection = nil end
+    for _, part in ipairs(getgenv().Network.BaseParts) do
+        for _, child in ipairs(part:GetChildren()) do
+            if child:IsA("AlignPosition") or child:IsA("Torque") then child:Destroy() end
+        end
+    end
+    getgenv().Network.BaseParts = {}
+    targetPlayer = nil
+    humanoidRootPart = nil
+end
+
+local function getNextTarget(exclude)
+    local list = {}
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p ~= LocalPlayer and p ~= exclude and not p:GetAttribute("HerobrineBring") then
+            table.insert(list, p)
+        end
+    end
+    return #list > 0 and list[1] or nil
+end
+
+local function SetTarget(player)
+    if not player or (player ~= LocalPlayer and player:GetAttribute("HerobrineBring")) then return end
+
+    targetPlayer = player
+    humanoidRootPart = player.Character and player.Character:FindFirstChild("HumanoidRootPart")
+
+    if CharacterAddedConnection then CharacterAddedConnection:Disconnect() end
+    if DiedConnection then DiedConnection:Disconnect() end
+
+    local function setupDied(character)
+        local humanoid = character:FindFirstChildOfClass("Humanoid")
+        if humanoid and autoTargetActive then
+            DiedConnection = humanoid.Died:Connect(function()
+                if autoTargetActive then
+                    task.wait(0.6)
+                    local nextP = getNextTarget(player)
+                    if nextP then
+                        SetTarget(nextP)
+                        updateStatus()
+                    else
+                        StopBring()
+                        updateStatus()
+                    end
+                end
+            end)
+        end
+    end
+
+    CharacterAddedConnection = player.CharacterAdded:Connect(function(character)
+        humanoidRootPart = character:WaitForChild("HumanoidRootPart", 5)
+        setupDied(character)
+    end)
+
+    if player.Character then
+        setupDied(player.Character)
+    end
+
+    if not blackHoleActive then StartBring() end
+end
+
+local function StartTargetServer()
+    if autoTargetActive then return end
+    autoTargetActive = true
+    local first = getNextTarget(nil)
+    if first then
+        SetTarget(first)
+    else
+        autoTargetActive = false
+    end
+end
+
+local function getPlayer(name)
+    local word = string.gsub(name, "%s+", "")
+    if string.lower(word) == "me" or word == "ми" or word == "Ми" or word == "МИ" then
+        return LocalPlayer
+    end
+    local lower = string.lower(name)
+    for _, p in pairs(Players:GetPlayers()) do
+        if string.find(string.lower(p.Name), lower) or string.find(string.lower(p.DisplayName), lower) then
+            return p
+        end
+    end
+end
+
+-- ==================== STYLE ====================
+local function styleElement(el)
+    el.BackgroundColor3 = PURPLE
+    el.BackgroundTransparency = 0.1
+    el.BorderSizePixel = 0
+    Instance.new("UICorner", el).CornerRadius = UDim.new(0, 0)
+    local s = Instance.new("UIStroke")
+    s.Color = WHITE
+    s.Thickness = 1.5
+    s.Parent = el
+end
+
+local function styleButton(btn)
+    btn.BackgroundColor3 = PURPLE
+    btn.BackgroundTransparency = 0.15
+    btn.BorderSizePixel = 0
+    btn.TextColor3 = WHITE
+    btn.Font = Enum.Font.GothamBold
+    btn.TextSize = 11
+    btn.TextScaled = false
+    btn.TextStrokeTransparency = 0.3
+    Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 0)
+    local s = Instance.new("UIStroke")
+    s.Color = WHITE
+    s.Thickness = 1.5
+    s.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+    s.Parent = btn
+end
+
+-- ==================== GUI ====================
+for _, old in ipairs(CoreGui:GetChildren()) do
+    if old.Name == "HerobrineBringGUI" or old.Name == "ThreeBallsGUI" or old.Name == "HerobrineHideGUI" then
+        old:Destroy()
+    end
+end
+
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = "HerobrineBringGUI"
+screenGui.ResetOnSpawn = false
+screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+screenGui.Parent = CoreGui
+
+local mainFrame = Instance.new("Frame")
+mainFrame.Size = UDim2.new(0, 210, 0, 206)
+mainFrame.Position = UDim2.new(0.5, -105, 0.65, 0)
+mainFrame.BackgroundColor3 = PURPLE
+mainFrame.BackgroundTransparency = 0.1
+mainFrame.BorderSizePixel = 0
+mainFrame.Active = true
+mainFrame.Draggable = true
+mainFrame.Parent = screenGui
+styleElement(mainFrame)
+
+local title = Instance.new("TextLabel")
+title.Size = UDim2.new(1, -10, 0, 22)
+title.Position = UDim2.new(0, 5, 0, 4)
+title.BackgroundTransparency = 1
+title.Text = "Herobrine Bring"
+title.TextColor3 = WHITE
+title.TextSize = 14
+title.Font = Enum.Font.GothamBold
+title.Parent = mainFrame
+
+-- Поле + квадратик
+local textBox = Instance.new("TextBox")
+textBox.Size = UDim2.new(0, 145, 0, 26)
+textBox.Position = UDim2.new(0, 10, 0, 32)
+textBox.BackgroundColor3 = Color3.fromRGB(25, 10, 40)
+textBox.BorderSizePixel = 0
+textBox.Text = ""
+textBox.PlaceholderText = "nickname"
+textBox.TextColor3 = WHITE
+textBox.PlaceholderColor3 = Color3.fromRGB(150, 150, 160)
+textBox.TextSize = 11
+textBox.Font = Enum.Font.Gotham
+textBox.ClearTextOnFocus = false
+textBox.Parent = mainFrame
+Instance.new("UICorner", textBox).CornerRadius = UDim.new(0, 0)
+local tbStroke = Instance.new("UIStroke")
+tbStroke.Color = WHITE
+tbStroke.Thickness = 1.3
+tbStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+tbStroke.Parent = textBox
+
+local listBtn = Instance.new("TextButton")
+listBtn.Size = UDim2.new(0, 26, 0, 26)
+listBtn.Position = UDim2.new(0, 162, 0, 32)
+listBtn.BackgroundColor3 = Color3.fromRGB(25, 10, 40)
+listBtn.Text = "≡"
+listBtn.TextColor3 = WHITE
+listBtn.TextSize = 14
+listBtn.Font = Enum.Font.GothamBold
+listBtn.Parent = mainFrame
+Instance.new("UICorner", listBtn).CornerRadius = UDim.new(0, 0)
+local lbStroke = Instance.new("UIStroke")
+lbStroke.Color = WHITE
+lbStroke.Thickness = 1.3
+lbStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+lbStroke.Parent = listBtn
+
+local bringBtn = Instance.new("TextButton")
+bringBtn.Size = UDim2.new(1, -20, 0, 26)
+bringBtn.Position = UDim2.new(0, 10, 0, 64)
+bringBtn.Text = "Bring"
+bringBtn.Parent = mainFrame
+styleButton(bringBtn)
+bringBtn.BackgroundColor3 = Color3.fromRGB(90, 20, 40)
+
+local targetServerBtn = Instance.new("TextButton")
+targetServerBtn.Size = UDim2.new(1, -20, 0, 26)
+targetServerBtn.Position = UDim2.new(0, 10, 0, 96)
+targetServerBtn.Text = "Target Server"
+targetServerBtn.Parent = mainFrame
+styleButton(targetServerBtn)
+targetServerBtn.BackgroundColor3 = Color3.fromRGB(70, 25, 90)
+
+local stopBtn = Instance.new("TextButton")
+stopBtn.Size = UDim2.new(1, -20, 0, 26)
+stopBtn.Position = UDim2.new(0, 10, 0, 128)
+stopBtn.Text = "Stop Bring"
+stopBtn.Visible = false
+stopBtn.Parent = mainFrame
+styleButton(stopBtn)
+stopBtn.BackgroundColor3 = Color3.fromRGB(90, 20, 40)
+
+local statusLabel = Instance.new("TextLabel")
+statusLabel.Size = UDim2.new(1, -10, 0, 14)
+statusLabel.Position = UDim2.new(0, 5, 1, -16)
+statusLabel.BackgroundTransparency = 1
+statusLabel.Text = "Status: Off"
+statusLabel.TextColor3 = WHITE
+statusLabel.TextSize = 11
+statusLabel.Font = Enum.Font.Gotham
+statusLabel.Parent = mainFrame
+
+-- Players List
+local listFrame = Instance.new("Frame")
+listFrame.Size = UDim2.new(0, 230, 0, 300)
+listFrame.Position = UDim2.new(0.5, -115, 0.5, -150)
+listFrame.BackgroundColor3 = PURPLE
+listFrame.BackgroundTransparency = 0.1
+listFrame.BorderSizePixel = 0
+listFrame.Visible = false
+listFrame.Active = true
+listFrame.Draggable = true
+listFrame.Parent = screenGui
+styleElement(listFrame)
+
+local listTitle = Instance.new("TextLabel")
+listTitle.Size = UDim2.new(1, -40, 0, 26)
+listTitle.Position = UDim2.new(0, 8, 0, 4)
+listTitle.BackgroundTransparency = 1
+listTitle.Text = "Players"
+listTitle.TextColor3 = WHITE
+listTitle.TextXAlignment = Enum.TextXAlignment.Left
+listTitle.TextSize = 14
+listTitle.Font = Enum.Font.GothamBold
+listTitle.Parent = listFrame
+
+local closeListBtn = Instance.new("TextButton")
+closeListBtn.Size = UDim2.new(0, 24, 0, 24)
+closeListBtn.Position = UDim2.new(1, -30, 0, 5)
+closeListBtn.Text = "X"
+closeListBtn.TextSize = 12
+closeListBtn.Parent = listFrame
+styleButton(closeListBtn)
+
+local scroll = Instance.new("ScrollingFrame")
+scroll.Size = UDim2.new(1, -12, 1, -38)
+scroll.Position = UDim2.new(0, 6, 0, 34)
+scroll.BackgroundTransparency = 1
+scroll.BorderSizePixel = 0
+scroll.ScrollBarThickness = 3
+scroll.ScrollBarImageColor3 = WHITE
+scroll.CanvasSize = UDim2.new(0, 0, 0, 0)
+scroll.Parent = listFrame
+
+local listLayout = Instance.new("UIListLayout")
+listLayout.Padding = UDim.new(0, 5)
+listLayout.Parent = scroll
+
+-- Detail
+local detailFrame = Instance.new("Frame")
+detailFrame.Size = UDim2.new(0, 200, 0, 175)
+detailFrame.Position = UDim2.new(0.5, -100, 0.5, -87)
+detailFrame.BackgroundColor3 = PURPLE
+detailFrame.BackgroundTransparency = 0.1
+detailFrame.BorderSizePixel = 0
+detailFrame.Visible = false
+detailFrame.Active = true
+detailFrame.Draggable = true
+detailFrame.Parent = screenGui
+styleElement(detailFrame)
+
+local detailClose = Instance.new("TextButton")
+detailClose.Size = UDim2.new(0, 32, 0, 32)
+detailClose.Position = UDim2.new(1, -36, 0, 4)
+detailClose.ZIndex = 10
+detailClose.Text = "X"
+detailClose.TextSize = 16
+detailClose.Parent = detailFrame
+styleButton(detailClose)
+
+local skinImage = Instance.new("ImageLabel")
+skinImage.Size = UDim2.new(0, 56, 0, 56)
+skinImage.Position = UDim2.new(0.5, -28, 0, 10)
+skinImage.BackgroundColor3 = Color3.fromRGB(25, 10, 40)
+skinImage.BorderSizePixel = 0
+skinImage.ScaleType = Enum.ScaleType.Fit
+skinImage.Parent = detailFrame
+Instance.new("UIStroke", skinImage).Color = WHITE
+
+local infoContainer = Instance.new("Frame")
+infoContainer.Size = UDim2.new(1, -14, 0, 70)
+infoContainer.Position = UDim2.new(0, 7, 0, 70)
+infoContainer.BackgroundTransparency = 1
+infoContainer.Parent = detailFrame
+
+local function createInfoLabel(y)
+    local lbl = Instance.new("TextLabel")
+    lbl.Size = UDim2.new(1, 0, 0, 14)
+    lbl.Position = UDim2.new(0, 0, 0, y)
+    lbl.BackgroundTransparency = 1
+    lbl.TextColor3 = WHITE
+    lbl.TextXAlignment = Enum.TextXAlignment.Left
+    lbl.TextSize = 11
+    lbl.Font = Enum.Font.Gotham
+    lbl.Parent = infoContainer
+    return lbl
+end
+
+local usernameLbl = createInfoLabel(0)
+local displayLbl = createInfoLabel(15)
+local accountLbl = createInfoLabel(30)
+local useridLbl = createInfoLabel(45)
+local serverLbl = createInfoLabel(60)
+
+local targetBtn = Instance.new("TextButton")
+targetBtn.Size = UDim2.new(0, 100, 0, 24)
+targetBtn.Position = UDim2.new(1, -110, 1, -30)
+targetBtn.Text = "Target Player"
+targetBtn.Parent = detailFrame
+styleButton(targetBtn)
+targetBtn.BackgroundColor3 = Color3.fromRGB(90, 20, 40)
+
+-- Overhead
+local overheadFolder = Instance.new("Folder")
+overheadFolder.Name = "HerobrineOverheads"
+overheadFolder.Parent = screenGui
+
+local currentDetailPlayer = nil
+local overheads = {}
+
+local function openDetail(player)
+    currentDetailPlayer = player
+    detailFrame.Visible = true
+    task.spawn(function()
+        local ok, content = pcall(function()
+            return Players:GetUserThumbnailAsync(player.UserId, Enum.ThumbnailType.AvatarBust, Enum.ThumbnailSize.Size150x150)
+        end)
+        if ok and content then skinImage.Image = content end
+    end)
+    usernameLbl.Text = "Username: " .. player.Name
+    displayLbl.Text = "Display: " .. player.DisplayName
+    accountLbl.Text = "Days: " .. tostring(player.AccountAge)
+    useridLbl.Text = "UserId: " .. tostring(player.UserId)
+    serverLbl.Text = "Server: Current"
+end
+
+local function createOverhead(player)
+    do return end -- аватарки над головами убраны
+    if player == LocalPlayer then return end
+    if overheads[player] then overheads[player]:Destroy() end
+
+    local character = player.Character
+    if not character then return end
+    local head = character:FindFirstChild("Head") or character:FindFirstChild("HumanoidRootPart")
+    if not head then return end
+
+    local billboard = Instance.new("BillboardGui")
+    billboard.Size = UDim2.new(0, 36, 0, 36)
+    billboard.StudsOffset = Vector3.new(0, 4.8, 0)
+    billboard.AlwaysOnTop = true
+    billboard.MaxDistance = 99999
+    billboard.Adornee = head
+    billboard.Active = true
+    billboard.Parent = overheadFolder
+
+    local img = Instance.new("ImageButton")
+    img.Size = UDim2.new(1, 0, 1, 0)
+    img.BackgroundColor3 = Color3.fromRGB(25, 10, 40)
+    img.BorderSizePixel = 0
+    img.ScaleType = Enum.ScaleType.Fit
+    img.AutoButtonColor = false
+    img.Parent = billboard
+    Instance.new("UIStroke", img).Color = WHITE
+
+    task.spawn(function()
+        local ok, content = pcall(function()
+            return Players:GetUserThumbnailAsync(player.UserId, Enum.ThumbnailType.HeadShot, Enum.ThumbnailSize.Size100x100)
+        end)
+        if ok and content then img.Image = content end
+    end)
+
+    img.Activated:Connect(function()
+        if detailFrame.Visible and currentDetailPlayer == player then
+            detailFrame.Visible = false
+            return
+        end
+        openDetail(player)
+    end)
+
+    overheads[player] = billboard
+end
+
+local function removeOverhead(player)
+    if overheads[player] then
+        overheads[player]:Destroy()
+        overheads[player] = nil
+    end
+end
+
+local function setupPlayer(player)
+    if player == LocalPlayer then return end
+    local function onCharacter()
+        task.wait(0.5)
+        createOverhead(player)
+    end
+    if player.Character then onCharacter() end
+    player.CharacterAdded:Connect(onCharacter)
+    player.CharacterRemoving:Connect(function() removeOverhead(player) end)
+end
+
+for _, p in ipairs(Players:GetPlayers()) do setupPlayer(p) end
+Players.PlayerAdded:Connect(setupPlayer)
+Players.PlayerRemoving:Connect(function(player)
+    removeOverhead(player)
+    if targetPlayer == player and not autoTargetActive then
+        StopBring()
+        updateStatus()
+    end
+end)
+
+-- List logic
+local function clearList()
+    for _, c in ipairs(scroll:GetChildren()) do
+        if c:IsA("Frame") then c:Destroy() end
+    end
+end
+
+local function createListEntry(player)
+    local entry = Instance.new("Frame")
+    entry.Size = UDim2.new(1, -6, 0, 50)
+    entry.BackgroundColor3 = PURPLE
+    entry.BackgroundTransparency = 0.25
+    entry.BorderSizePixel = 0
+    entry.Parent = scroll
+    Instance.new("UICorner", entry).CornerRadius = UDim.new(0, 0)
+    Instance.new("UIStroke", entry).Color = WHITE
+
+    local img = Instance.new("ImageLabel")
+    img.Size = UDim2.new(0, 38, 0, 38)
+    img.Position = UDim2.new(0, 6, 0.5, -19)
+    img.BackgroundColor3 = Color3.fromRGB(25, 10, 40)
+    img.BorderSizePixel = 0
+    img.ScaleType = Enum.ScaleType.Fit
+    img.Parent = entry
+    Instance.new("UIStroke", img).Color = WHITE
+
+    task.spawn(function()
+        local ok, content = pcall(function()
+            return Players:GetUserThumbnailAsync(player.UserId, Enum.ThumbnailType.HeadShot, Enum.ThumbnailSize.Size100x100)
+        end)
+        if ok and content then img.Image = content end
+    end)
+
+    local nameLbl = Instance.new("TextLabel")
+    nameLbl.Size = UDim2.new(1, -55, 0, 18)
+    nameLbl.Position = UDim2.new(0, 50, 0, 6)
+    nameLbl.BackgroundTransparency = 1
+    nameLbl.Text = player.Name
+    nameLbl.TextColor3 = WHITE
+    nameLbl.TextXAlignment = Enum.TextXAlignment.Left
+    nameLbl.TextSize = 11
+    nameLbl.Font = Enum.Font.GothamBold
+    nameLbl.Parent = entry
+
+    local dispLbl = Instance.new("TextLabel")
+    dispLbl.Size = UDim2.new(1, -55, 0, 16)
+    dispLbl.Position = UDim2.new(0, 50, 0, 26)
+    dispLbl.BackgroundTransparency = 1
+    dispLbl.Text = player.DisplayName
+    dispLbl.TextColor3 = Color3.fromRGB(180, 180, 190)
+    dispLbl.TextXAlignment = Enum.TextXAlignment.Left
+    dispLbl.TextSize = 11
+    dispLbl.Font = Enum.Font.Gotham
+    dispLbl.Parent = entry
+
+    local btn = Instance.new("TextButton")
+    btn.Size = UDim2.new(1, 0, 1, 0)
+    btn.BackgroundTransparency = 1
+    btn.Text = ""
+    btn.Parent = entry
+
+    btn.MouseButton1Click:Connect(function()
+        textBox.Text = player.Name
+        listFrame.Visible = false
+        openDetail(player)
+    end)
+end
+
+local function refreshList()
+    clearList()
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p ~= LocalPlayer then
+            createListEntry(p)
+        end
+    end
+    scroll.CanvasSize = UDim2.new(0, 0, 0, listLayout.AbsoluteContentSize.Y + 6)
+end
+
+-- Autocomplete
+textBox:GetPropertyChangedSignal("Text"):Connect(function()
+    local text = textBox.Text
+    if #text < 3 then return end
+    local lower = string.lower(text)
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p == LocalPlayer then continue end
+        if string.sub(string.lower(p.Name), 1, #text) == lower or 
+           string.sub(string.lower(p.DisplayName), 1, #text) == lower then
+            textBox.Text = p.Name
+            textBox.CursorPosition = #p.Name + 1
+            break
+        end
+    end
+end)
+
+-- Маленькое окно с кнопкой Stop Bring
+local stopFrame = Instance.new("Frame")
+stopFrame.Size = UDim2.new(0, 150, 0, 42)
+stopFrame.Position = UDim2.new(0.5, -75, 0.8, 0)
+stopFrame.Visible = false
+stopFrame.Active = true
+stopFrame.Draggable = true
+stopFrame.Parent = screenGui
+styleElement(stopFrame)
+
+local stopWindowBtn = Instance.new("TextButton")
+stopWindowBtn.Size = UDim2.new(1, -12, 1, -12)
+stopWindowBtn.Position = UDim2.new(0, 6, 0, 6)
+stopWindowBtn.Text = "Stop Bring"
+stopWindowBtn.Parent = stopFrame
+styleButton(stopWindowBtn)
+stopWindowBtn.BackgroundColor3 = Color3.fromRGB(90, 20, 40)
+
+-- Buttons
+function updateStatus()
+    stopFrame.Visible = blackHoleActive
+    if autoTargetActive and targetPlayer then
+        statusLabel.Text = "Server: " .. targetPlayer.Name
+        statusLabel.TextColor3 = Color3.fromRGB(255, 200, 80)
+        stopBtn.Visible = true
+        mainFrame.Size = UDim2.new(0, 210, 0, 206)
+    elseif blackHoleActive and targetPlayer then
+        statusLabel.Text = "Target: " .. targetPlayer.Name
+        statusLabel.TextColor3 = Color3.fromRGB(140, 255, 160)
+        stopBtn.Visible = true
+        mainFrame.Size = UDim2.new(0, 210, 0, 206)
+    else
+        statusLabel.Text = "Status: Off"
+        statusLabel.TextColor3 = WHITE
+        stopBtn.Visible = false
+        mainFrame.Size = UDim2.new(0, 210, 0, 206)
+    end
+end
+
+listBtn.MouseButton1Click:Connect(function()
+    listFrame.Visible = not listFrame.Visible
+    if listFrame.Visible then refreshList() end
+end)
+
+closeListBtn.MouseButton1Click:Connect(function()
+    listFrame.Visible = false
+end)
+
+bringBtn.MouseButton1Click:Connect(function()
+    local p = getPlayer(textBox.Text)
+    if p then
+        autoTargetActive = false
+        SetTarget(p)
+        textBox.Text = p.Name
+        updateStatus()
+    else
+        textBox.Text = "Not found"
+    end
+end)
+
+textBox.FocusLost:Connect(function(enter)
+    if enter then
+        local p = getPlayer(textBox.Text)
+        if p then
+            autoTargetActive = false
+            SetTarget(p)
+            textBox.Text = p.Name
+            updateStatus()
+        end
+    end
+end)
+
+targetServerBtn.MouseButton1Click:Connect(function()
+    StartTargetServer()
+    updateStatus()
+    listFrame.Visible = false
+    detailFrame.Visible = false
+end)
+
+
+detailClose.Activated:Connect(function()
+    detailFrame.Visible = false
+end)
+
+stopBtn.MouseButton1Click:Connect(function()
+    StopBring()
+    updateStatus()
+end)
+
+targetBtn.Activated:Connect(function()
+    if not currentDetailPlayer or not currentDetailPlayer.Parent then return end
+    autoTargetActive = false
+    SetTarget(currentDetailPlayer)
+    textBox.Text = currentDetailPlayer.Name
+    detailFrame.Visible = false
+    updateStatus()
+end)
+
+stopWindowBtn.Activated:Connect(function()
+    StopBring()
+    updateStatus()
+end)
+
+-- ==================== МОДЕЛИ (незакрепленные детали) ====================
+local BALL_DISTANCE = 46
+local BALL_HEIGHT = 36 -- высота шарика над головой и под ногами
+local BALL_SPIN = 2 -- вращение шарика вокруг своей оси (радиан в секунду)
+local LONG_RATIO = 3 -- во сколько раз длина больше ширины, чтобы деталь стала мостиком
+local SHORT_WIDTH = 1.5 -- "узкая" деталь: ширина не больше этой
+local PULL_TIME = 0.5 -- сколько секунд сначала тянуть деталь к себе
+local BALL_SPEED = 30 -- студов в секунду по кругу
+
+local ballsActive = false
+local tpaMe = false
+local ballsFolder = nil
+local ballsConn = nil
+local ballsAddedConn = nil
+local controlledBalls = {}
+
+local function isCharacterPart(part)
+    local model = part:FindFirstAncestorOfClass("Model")
+    while model do
+        if model:FindFirstChildOfClass("Humanoid") then
+            return true
+        end
+        model = model.Parent and model.Parent:FindFirstAncestorOfClass("Model")
+    end
+    return false
+end
+
+local function isFreeUnanchored(part)
+    if not part:IsA("BasePart") then return false end
+    if part.Anchored then return false end
+    local asm = part.AssemblyRootPart
+    if asm and asm ~= part and asm.Anchored then return false end
+    if part.Name == "Handle" then return false end
+    if part:GetAttribute("ThreeBallPart") then return false end
+    if part:FindFirstAncestor("HerobrineBringFolder") then return false end
+    if part:FindFirstAncestor("ThreeBallsFolder") then return false end
+    if isCharacterPart(part) then return false end
+    local parent = part.Parent
+    if parent and (parent:FindFirstChildOfClass("Humanoid") or parent:FindFirstChild("Head")) then
+        return false
+    end
+    return true
+end
+
+local function collectUnanchored()
+    local list = {}
+    for _, inst in ipairs(Workspace:GetDescendants()) do
+        if isFreeUnanchored(inst) then
+            local vol = inst.Size.X * inst.Size.Y * inst.Size.Z
+            local score = vol
+            if inst:IsA("Part") and inst.Shape == Enum.PartType.Ball then
+                score = score * 0.2
+            end
+            table.insert(list, { part = inst, score = score })
+        end
+    end
+    table.sort(list, function(a, b)
+        return a.score < b.score
+    end)
+    return list
+end
+
+local function removeFromNetwork(part)
+    local net = getgenv().Network
+    if not net or not net.BaseParts then return end
+    for i = #net.BaseParts, 1, -1 do
+        if net.BaseParts[i] == part then
+            table.remove(net.BaseParts, i)
+        end
+    end
+end
+
+local function clearConstraints(part)
+    for _, child in ipairs(part:GetChildren()) do
+        if child.Name == "ThreeBallAtt" or child.Name == "ThreeBallAlign" or child.Name == "ThreeBallTorque" or child:IsA("BodyMover") or child:IsA("RocketPropulsion") or child:IsA("AlignPosition") or child:IsA("Torque") then
+            child:Destroy()
+        end
+    end
+end
+
+local function releaseBalls()
+    ballsActive = false
+    if ballsConn then
+        ballsConn:Disconnect()
+        ballsConn = nil
+    end
+    if ballsAddedConn then
+        ballsAddedConn:Disconnect()
+        ballsAddedConn = nil
+    end
+    for _, item in ipairs(controlledBalls) do
+        local part = item.part
+        if part and part.Parent then
+            pcall(function()
+                part:SetAttribute("ThreeBallPart", nil)
+                clearConstraints(part)
+                if item.oldCollide ~= nil then
+                    part.CanCollide = item.oldCollide
+                end
+                if item.oldProperties ~= nil then
+                    part.CustomPhysicalProperties = item.oldProperties
+                end
+            end)
+        elseif part then
+            pcall(function()
+                part:SetAttribute("ThreeBallPart", nil)
+            end)
+        end
+        if part then
+            removeFromNetwork(part)
+        end
+    end
+    controlledBalls = {}
+    if ballsFolder then
+        ballsFolder:Destroy()
+        ballsFolder = nil
+    end
+end
+
+local function claimPart(part)
+    local oldCollide = part.CanCollide
+    local oldProperties = part.CustomPhysicalProperties
+
+    part:SetAttribute("ThreeBallPart", true)
+    removeFromNetwork(part)
+    clearConstraints(part)
+
+    part.CanCollide = false
+    part.CustomPhysicalProperties = PhysicalProperties.new(0.01, 0, 0, 0, 0)
+    pcall(function()
+        part.AssemblyLinearVelocity = Vector3.zero
+        part.AssemblyAngularVelocity = Vector3.zero
+    end)
+
+    local anchor = Instance.new("Part")
+    anchor.Name = "BallAnchor"
+    anchor.Anchored = true
+    anchor.CanCollide = false
+    anchor.CanTouch = false
+    anchor.CanQuery = false
+    anchor.Transparency = 1
+    anchor.Size = Vector3.new(0.2, 0.2, 0.2)
+    anchor.Parent = ballsFolder
+
+    local anchorAtt = Instance.new("Attachment")
+    anchorAtt.Name = "OrbitTarget"
+    anchorAtt.Parent = anchor
+
+    local partAtt = Instance.new("Attachment")
+    partAtt.Name = "ThreeBallAtt"
+    partAtt.Parent = part
+
+    -- сильный захват (BodyPosition, как в telekinesis)
+    local mover = Instance.new("BodyPosition")
+    mover.Name = "ThreeBallMover"
+    mover.MaxForce = Vector3.new(math.huge, math.huge, math.huge)
+    mover.P = 60000
+    mover.D = 1500
+    mover.Position = part.Position
+    mover.Parent = part
+
+    local size = part.Size
+    local dims = { size.X, size.Y, size.Z }
+    table.sort(dims)
+    local long = dims[3] >= dims[2] * LONG_RATIO
+    local turn = CFrame.new() -- поворот, чтобы длинная сторона легла вдоль линии
+    if size.X == dims[3] then
+        turn = CFrame.Angles(0, math.pi / 2, 0)
+    elseif size.Y == dims[3] then
+        turn = CFrame.Angles(math.pi / 2, 0, 0)
+    end
+
+    local gyro = Instance.new("BodyGyro")
+    gyro.Name = "ThreeBallGyro"
+    gyro.MaxTorque = Vector3.zero
+    gyro.P = 20000
+    gyro.D = 800
+    gyro.Parent = part
+
+    return {
+        part = part,
+        long = long,
+        short = not long and dims[2] <= SHORT_WIDTH and dims[3] >= dims[2] * 1.5,
+        length = dims[3],
+        turn = turn,
+        gyro = gyro,
+        born = os.clock(),
+        mover = mover,
+        anchor = anchor,
+        oldCollide = oldCollide,
+        oldProperties = oldProperties,
+    }
+end
+
+-- МОДЕЛИ: Magic / Galax / Pattern
+local Model = { on = false, index = 1, cycle = 1, number = 1, gap = 20, -- gap: расстояние колец Galax от шара
+    names = { "Magic", "Galax", "Pattern" }, cycles = { 1, 2, 2 } }
+
+function Model.draw(items, move, hrp, spin)
+    local k = BALL_DISTANCE / 46 -- кнопки distance меняют и размер модели
+    local now = os.clock()
+    Model.angle = ((Model.angle or 0) + math.min(now - (Model.last or now), 0.1) * BALL_SPIN * 0.3) % (math.pi * 2000)
+    Model.last = now
+    local t = Model.angle
+    local base = CFrame.lookAt(hrp.Position, hrp.Position + hrp.CFrame.LookVector * Vector3.new(1, 0, 1))
+    local front = base * CFrame.new(0, 14 * k, -40 * k)
+
+    local function sphere(list, center, radius)
+        for i, item in ipairs(list) do
+            local y = 1 - 2 * (i - 0.5) / #list
+            local r = math.sqrt(math.max(0, 1 - y * y))
+            local a = i * 2.39996 + t
+            move(item, center + Vector3.new(math.cos(a) * r, y, math.sin(a) * r) * radius)
+        end
+    end
+    -- палки встык по линиям, возвращает лишние детали
+    local function lines(list, segments)
+        local rest, current, used = {}, 1, 0
+        for _, item in ipairs(list) do
+            local seg = segments[current]
+            if seg and (item.long or item.short) then
+                local total = (seg[2] - seg[1]).Magnitude
+                local along = math.max(math.min(used + item.length / 2, total - item.length / 2), 0)
+                local pos = seg[1] + (seg[2] - seg[1]).Unit * along
+                move(item, pos, CFrame.lookAt(pos, seg[2]))
+                used += item.length
+                if used >= total then current, used = current + 1, 0 end
+            else
+                table.insert(rest, item)
+            end
+        end
+        return rest
+    end
+
+    if Model.index == 1 then -- Magic: 10 шаров + 2 огромных, все соединены палками
+        local c = hrp.Position
+        local top = c + Vector3.new(0, BALL_HEIGHT, 0)
+        local bottom = c - Vector3.new(0, BALL_HEIGHT, 0)
+        local centers = {}
+        local segments = { { top, bottom } }
+        for i = 1, 10 do
+            local a = spin + i * math.pi / 5
+            centers[i] = c + Vector3.new(math.cos(a) * BALL_DISTANCE, 0, math.sin(a) * BALL_DISTANCE)
+            table.insert(segments, { centers[i], top })
+            table.insert(segments, { centers[i], bottom })
+        end
+
+        local rest = lines(items, segments) -- палки в лучи, остальное в шары
+        local small, big = {}, { {}, {} }
+        for i, item in ipairs(rest) do
+            local slot = (i - 1) % 20 -- 10 мест маленьким шарам, по 5 огромным
+            if slot < 10 then
+                small[slot + 1] = small[slot + 1] or {}
+                table.insert(small[slot + 1], item)
+            else
+                table.insert(big[slot % 2 + 1], item)
+            end
+        end
+        for i, part in pairs(small) do
+            sphere(part, centers[i], math.clamp(math.sqrt(#part) * 0.8, 1.5, 5))
+        end
+        sphere(big[1], top, math.clamp(math.sqrt(#big[1]) * 1.5, 6, 14))
+        sphere(big[2], bottom, math.clamp(math.sqrt(#big[2]) * 1.5, 6, 14))
+    elseif Model.index == 2 then -- Galax: пустой внутри шар + кольца
+        local center = hrp.Position -- центр шара в моем персонаже
+        local R = 16
+        local grow = Model.gap / 20 -- растут только кольца и палка
+        local tilt = CFrame.new(center) * base.Rotation * CFrame.Angles(0, 0, math.rad(-20)) -- наклон вправо
+        local rest = items
+        if Model.cycle == 1 then -- палка сверху и снизу шара
+            local up = tilt.UpVector
+            rest = lines(items, {
+                { center + up * R, center + up * (R + 16 * grow) },
+                { center - up * R, center - up * (R + 16 * grow) },
+            })
+        end
+        local ball, ring = {}, {}
+        local ringEvery = Model.cycle == 1 and 3 or 2
+        for i, item in ipairs(rest) do
+            table.insert(i % ringEvery == 0 and ring or ball, item)
+        end
+        sphere(ball, center, R) -- точки только на поверхности
+        -- цикл 1: одно кольцо в 20 от шара; цикл 2: кольца Сатурна
+        local radii = Model.cycle == 1 and { R + Model.gap } or { R + 7 * grow, R + 11 * grow, R + 18 * grow }
+        local plane = Model.cycle == 1 and CFrame.new(center) or tilt
+        for i, item in ipairs(ring) do
+            local n = (i - 1) % #radii + 1
+            local perRing = math.ceil(#ring / #radii)
+            local a = math.floor((i - 1) / #radii) / perRing * math.pi * 2 + t
+            move(item, (plane * CFrame.new(math.cos(a) * radii[n], 0, math.sin(a) * radii[n])).Position)
+        end
+    else -- Pattern: 6 шаров, соединенных палками
+        local c = hrp.Position
+        local function around(angle, radius)
+            return c + Vector3.new(math.cos(angle) * radius, 1, math.sin(angle) * radius)
+        end
+        local centers, segments = {}, {}
+        for i = 1, 4 do centers[i] = around(spin + i * math.pi / 2, BALL_DISTANCE) end
+        centers[5] = c + Vector3.new(0, BALL_HEIGHT, 0)
+        centers[6] = c - Vector3.new(0, BALL_HEIGHT, 0)
+        local function link(a, b)
+            table.insert(segments, { a, b })
+        end
+        if Model.cycle == 1 then
+            for i = 1, 6 do -- сначала палки от всех шаров в моего персонажа
+                link(centers[i], c)
+            end
+            for i = 1, 4 do
+                link(centers[i], centers[i % 4 + 1])
+                link(centers[i], centers[5])
+                link(centers[i], centers[6])
+            end
+        else -- круг, шары, еще круг
+            local inner, outer = BALL_DISTANCE * 0.4, BALL_DISTANCE * 1.5
+            for i = 1, 4 do
+                local a = spin + i * math.pi / 2
+                link(around(a, inner), centers[i])
+                link(centers[i], around(a, outer))
+                link(centers[i], centers[5])
+                link(centers[i], centers[6])
+            end
+            for _, radius in ipairs({ inner, outer }) do
+                for i = 0, 11 do
+                    link(around(spin + i * math.pi / 6, radius), around(spin + (i + 1) * math.pi / 6, radius))
+                end
+            end
+        end
+        local rest = lines(items, segments)
+        local radius = math.clamp(math.sqrt(#rest / 6) * 0.8, 2, 8)
+        for b = 1, 6 do
+            local part = {}
+            for i = b, #rest, 6 do table.insert(part, rest[i]) end
+            sphere(part, centers[b], radius)
+        end
+    end
+end
+
+local function startBalls()
+    releaseBalls()
+
+    local character = LocalPlayer.Character
+    local root = character and character:FindFirstChild("HumanoidRootPart")
+    if not root then
+        return false, "character"
+    end
+
+    local found = collectUnanchored()
+    ballsFolder = Instance.new("Folder")
+    ballsFolder.Name = "ThreeBallsFolder"
+    ballsFolder.Parent = Workspace
+
+    controlledBalls = {}
+    local taken = {}
+    for _, entry in ipairs(found) do
+        local assembly = entry.part.AssemblyRootPart or entry.part
+        if not taken[assembly] then
+            taken[assembly] = true
+            table.insert(controlledBalls, claimPart(entry.part))
+        end
+    end
+
+    ballsActive = true
+
+    -- два раза в секунду ищем новые и открепившиеся детали
+    local myFolder = ballsFolder
+    local function running()
+        return ballsActive and ballsFolder == myFolder
+    end
+    task.spawn(function()
+        while running() do
+            for _, entry in ipairs(collectUnanchored()) do
+                if not running() then return end
+                local assembly = entry.part.AssemblyRootPart or entry.part
+                if not taken[assembly] then
+                    taken[assembly] = true
+                    local item = claimPart(entry.part)
+                    table.insert(controlledBalls, item)
+                end
+            end
+
+            task.wait(0.5)
+        end
+    end)
+
+    local spin = 0
+    local selfSpin = 0
+    ballsConn = RunService.Heartbeat:Connect(function(dt)
+        if not ballsActive then return end
+
+        pcall(function()
+            sethiddenproperty(LocalPlayer, "SimulationRadius", math.huge)
+            sethiddenproperty(LocalPlayer, "MaxSimulationRadius", math.huge)
+        end)
+
+        local char = LocalPlayer.Character
+        local hrp = char and char:FindFirstChild("HumanoidRootPart")
+        local head = char and char:FindFirstChild("Head")
+        if not hrp then return end
+
+        spin = (spin + dt * BALL_SPEED / BALL_DISTANCE) % (math.pi * 2)
+        local count = #controlledBalls
+        -- каждый кадр держим большой радиус симуляции (если исполнитель умеет)
+        pcall(function()
+            sethiddenproperty(LocalPlayer, "SimulationRadius", math.huge)
+        end)
+        selfSpin = (selfSpin + dt * BALL_SPIN) % (math.pi * 2)
+
+        local function move(item, pos, look)
+            local part = item.part
+            if not (part and part.Parent and item.anchor and item.anchor.Parent) then return end
+            if os.clock() - item.born < PULL_TIME then
+                local me = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+                if me then pos = me.Position + Vector3.new(0, 6, 0) end
+            end
+            item.anchor.CFrame = CFrame.new(pos)
+            if tpaMe and isnetworkowner and isnetworkowner(part) then
+                part.CFrame = CFrame.new(pos) -- мгновенно, только свои детали
+            end
+            pcall(function()
+                item.mover.Position = pos
+                part.AssemblyLinearVelocity = getgenv().Network.Velocity
+                if look then
+                    item.gyro.MaxTorque = Vector3.new(math.huge, math.huge, math.huge)
+                    item.gyro.CFrame = look * item.turn
+                else
+                    item.gyro.MaxTorque = Vector3.zero
+                    part.AssemblyAngularVelocity = Vector3.zero
+                end
+            end)
+        end
+
+        if tpaMe then -- все детали внутрь персонажа
+            for _, item in ipairs(controlledBalls) do
+                move(item, hrp.Position)
+            end
+        else
+            Model.draw(controlledBalls, move, hrp, spin)
+        end
+    end)
+
+    return true
+end
+
+
+-- окно моделей
+local ballsGui = Instance.new("ScreenGui")
+ballsGui.Name = "ThreeBallsGUI"
+ballsGui.ResetOnSpawn = false
+ballsGui.Parent = CoreGui
+
+do
+    local window = Instance.new("Frame")
+    window.Size = UDim2.new(0, 170, 0, 148)
+    window.Position = UDim2.new(0.5, -290, 0.65, 0)
+    window.Active = true
+    window.Draggable = true
+    window.Parent = ballsGui
+    styleElement(window)
+
+    local function button(text, x, y, w, action)
+        local b = Instance.new("TextButton")
+        b.Size = UDim2.new(0, w, 0, 24)
+        b.Position = UDim2.new(0, x, 0, y)
+        b.Text = text
+        b.Parent = window
+        styleButton(b)
+        b.Activated:Connect(action)
+        return b
+    end
+
+    local onBtn, modelName, cycleName, gapName, speedName
+    local function update()
+        modelName.Text = Model.names[Model.index]
+        cycleName.Text = "cycle " .. Model.cycle
+        gapName.Text = "distance " .. (Model.index == 2 and Model.gap or BALL_DISTANCE)
+        speedName.Text = "speed " .. BALL_SPIN
+        onBtn.Text = (ballsActive and not tpaMe) and "Model: on" or "Model: off"
+    end
+    local function step(dModel, dCycle)
+        if dModel ~= 0 then
+            Model.index = math.clamp(Model.index + dModel, 1, #Model.names)
+            Model.cycle = 1
+        end
+        Model.cycle = math.clamp(Model.cycle + dCycle, 1, Model.cycles[Model.index])
+        update()
+    end
+
+    onBtn = button("", 6, 6, 158, function()
+        if ballsActive and not tpaMe then
+            releaseBalls()
+        else
+            tpaMe = false
+            startBalls()
+        end
+        update()
+    end)
+    button("<", 6, 34, 28, function() step(-1, 0) end)
+    modelName = button("", 38, 34, 94, function() end)
+    button(">", 136, 34, 28, function() step(1, 0) end)
+    button("<", 6, 62, 28, function() step(0, -1) end)
+    cycleName = button("", 38, 62, 94, function() end)
+    button(">", 136, 62, 28, function() step(0, 1) end)
+    -- нажатие = 1, удержание = повторять
+    local function hold(btn, action, accelerate)
+        local token = 0
+        local function stop() token += 1 end
+        btn.MouseButton1Down:Connect(function()
+            token += 1
+            local mine = token
+            action(1)
+            task.spawn(function()
+                task.wait(0.4)
+                local started = os.clock()
+                while mine == token and btn.Parent do
+                    local held = os.clock() - started
+                    local step = 1
+                    if accelerate and held > 2 then step = held > 5 and 100 or 10 end
+                    action(step)
+                    task.wait(0.06)
+                end
+            end)
+        end)
+        btn.MouseButton1Up:Connect(stop)
+        btn.MouseLeave:Connect(stop)
+        UserInputService.InputEnded:Connect(function(input)
+            if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+                stop()
+            end
+        end)
+    end
+
+    local function distance(delta)
+        if Model.index == 2 then
+            Model.gap = math.clamp(Model.gap + delta, 5, 300)
+        else
+            BALL_DISTANCE = math.clamp(BALL_DISTANCE + delta, 6, 300)
+        end
+        update()
+    end
+    local function speed(delta)
+        BALL_SPIN = math.clamp(BALL_SPIN + delta, 0, 5000)
+        BALL_SPEED = BALL_SPIN * 15 -- круг у Magic и Pattern
+        update()
+    end
+    local empty = function() end
+    gapName = button("", 38, 90, 94, empty)
+    speedName = button("", 38, 118, 94, empty)
+    hold(button("-", 6, 90, 28, empty), function() distance(-1) end)
+    hold(button("+", 136, 90, 28, empty), function() distance(1) end)
+    hold(button("-", 6, 118, 28, empty), function(step) speed(-step) end, true)
+    hold(button("+", 136, 118, 28, empty), function(step) speed(step) end, true)
+    update()
+
+end
+
+-- кнопка скрыть/показать все окна (в своем слое, поверх остальных)
+local hideGui = Instance.new("ScreenGui")
+hideGui.Name = "HerobrineHideGUI"
+hideGui.ResetOnSpawn = false
+hideGui.DisplayOrder = 100
+hideGui.Parent = CoreGui
+
+local hideBtn = Instance.new("TextButton")
+hideBtn.Size = UDim2.new(0, 70, 0, 32)
+hideBtn.Position = UDim2.new(0, 10, 0.4, 0)
+hideBtn.Text = "Hide"
+hideBtn.Parent = hideGui
+styleButton(hideBtn)
+
+local hidden = false
+hideBtn.MouseButton1Click:Connect(function()
+    hidden = not hidden
+    screenGui.Enabled = not hidden
+    ballsGui.Enabled = not hidden
+    hideBtn.Text = hidden and "Show" or "Hide"
+end)
+
+-- TPA-Me в окне Herobrine Bring
+do
+    local btn = Instance.new("TextButton")
+    btn.Size = UDim2.new(1, -20, 0, 26)
+    btn.Position = UDim2.new(0, 10, 0, 160)
+    btn.Text = "TPA-Me: off"
+    btn.Parent = mainFrame
+    styleButton(btn)
+
+    stopTpa = function()
+        if tpaMe then
+            tpaMe = false
+            releaseBalls()
+        end
+    end
+    btn.Activated:Connect(function()
+        if tpaMe then
+            stopTpa()
+        else
+            StopBring()
+            updateStatus()
+            tpaMe = true
+            if not startBalls() then tpaMe = false end
+        end
+    end)
+    RunService.Heartbeat:Connect(function()
+        btn.Text = tpaMe and "TPA-Me: on" or "TPA-Me: off"
+    end)
+end
+
+UserInputService.InputBegan:Connect(function(input, gp)
+    if gp then return end
+    if input.KeyCode == Enum.KeyCode.RightControl then
+        local show = not screenGui.Enabled
+        screenGui.Enabled = show
+        ballsGui.Enabled = show
+        hidden = not show
+        hideBtn.Text = show and "Hide" or "Show"
+    end
+end)
+
+updateStatus()
