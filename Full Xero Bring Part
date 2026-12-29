@@ -238,14 +238,18 @@ end
 local Model = { on = false, index = 1, cycle = 1, number = 1, gap = 20, -- gap: расстояние колец Galax от шара
     names = { "Magic", "Galax", "Pattern", "Robot" }, cycles = { 1, 2, 2, 2 },
     robot = 40,       -- размер робота (меняется кнопками distance)
-    handGap = 25,     -- на сколько студов руки ниже моих ног
+    handGap = 13,     -- на сколько студов руки ниже моих ног
     platformY = nil } -- высота верха платформы
 
 -- РЫЦАРЬ: линии тела и отдельно линии пальцев, точка = {x, y, вперед}
-local function robotShape(cycle)
+local function robotShape(cycle, gap) -- gap: расстояние от рук до меня в размерах рыцаря
     local body, fingers = {}, {}
+    local enemy = false -- true: точки разворачиваются для второго рыцаря (лицом к первому)
     local function add(list, ...)
         local p = { ... }
+        if enemy then
+            for i, v in ipairs(p) do p[i] = { -v[1], v[2], 52 - v[3] } end
+        end
         for i = 1, #p - 1 do
             table.insert(list, { p[i], p[i + 1] })
         end
@@ -282,7 +286,8 @@ local function robotShape(cycle)
         ring(b[1], b[2], b[3], w, upright and "y" or "f")
     end
 
-    local function torso(waist)
+    local function torso(waist, tilt) -- tilt: наклон головы вниз
+        tilt = tilt or 0
         local chest, top = waist + 9, waist + 14
         for _, f in ipairs({ -3, 3 }) do
             line({-4, waist, f}, {4, waist, f}, {7, chest, f}, {8, top, f}, {-8, top, f}, {-7, chest, f}, {-4, waist, f})
@@ -300,15 +305,17 @@ local function robotShape(cycle)
         end
         -- круглая голова в шлеме
         local h = top + 7
+        local hf = tilt * 3
+        local eye = h + 0.8 - tilt * 2.5
         ring(0, top + 1.5, 0, 2, "y")
-        ring(0, h, 0, 4.5, "y")
-        ring(0, h + 2.8, 0, 3.5, "y")
-        ring(0, h - 2.8, 0, 3.5, "y")
-        ring(0, h, 0, 4.5, "f")
-        ring(0, h, 0, 4.5, "x")
-        line({-3, h + 0.8, 4}, {0, h + 0.8, 4.8}, {3, h + 0.8, 4}) -- щель шлема
-        line({0, h + 0.8, 4.8}, {0, h - 2.5, 4})
-        line({0, h + 4.5, 0}, {0, h + 8, -2}, {0, h + 6, -6})      -- перо
+        ring(0, h, hf, 4.5, "y")
+        ring(0, h + 2.8, hf, 3.5, "y")
+        ring(0, h - 2.8, hf, 3.5, "y")
+        ring(0, h, hf, 4.5, "f")
+        ring(0, h, hf, 4.5, "x")
+        line({-3, eye, hf + 4}, {0, eye, hf + 4.8}, {3, eye, hf + 4}) -- щель шлема
+        line({0, eye, hf + 4.8}, {0, h - 3.5, hf + 3})
+        line({0, h + 4.5, hf}, {0, h + 8, hf - 2}, {0, h + 6, hf - 6})      -- перо
     end
 
     -- открытая ладонь с пятью пальцами, side: -1 левая, 1 правая
@@ -321,50 +328,100 @@ local function robotShape(cycle)
         add(fingers, {x + 3*side, y, f-1}, {x + 5*side, y+0.5, f+1.5}, {x + 5.5*side, y+3, f+3})
     end
 
-    if cycle == 1 then -- без ног, держит двумя руками
-        torso(14)
+    if cycle == 1 then -- без ног, смотрит на меня сверху и держит обеими руками
+        local waist = 30 + gap - 6
+        local top = waist + 14
+        local elbow = (30 + top) / 2
+        torso(waist, 1)
         for _, side in ipairs({ -1, 1 }) do
-            limb({9*side, 27, 0}, {11*side, 20, 7}, 1.4)
-            limb({11*side, 20, 7}, {5*side, 30, 13}, 1.1)
+            limb({9*side, top - 1, 0}, {13*side, elbow, 7}, 1.4)
+            limb({13*side, elbow, 7}, {5*side, 30, 13}, 1.1)
             palm(5*side, 30, 16, side)
         end
         return body, fingers, { 0, 30, 16 }
     end
 
-    -- стоит: мой персонаж в левой руке, меч в правой
-    torso(18)
-    for _, side in ipairs({ -1, 1 }) do
-        limb({3.5*side, 18, 0}, {4.5*side, 10, 1}, 1.7)
-        limb({4.5*side, 10, 1}, {5*side, 1.5, 0}, 1.3)
-        ring(4.5*side, 10, 2, 2, "f") -- наколенник
-        line({5*side-2, 0, -2}, {5*side+2, 0, -2}, {5*side+2, 0, 5}, {5*side-2, 0, 5}, {5*side-2, 0, -2})
-        line({5*side-2, 0, -2}, {5*side, 2.5, 0}, {5*side+2, 0, -2})
-        line({5*side-2, 0, 5}, {5*side, 2.5, 0}, {5*side+2, 0, 5})
+    local function legs()
+        for _, side in ipairs({ -1, 1 }) do
+            limb({3.5*side, 18, 0}, {4.5*side, 10, 1}, 1.7)
+            limb({4.5*side, 10, 1}, {5*side, 1.5, 0}, 1.3)
+            ring(4.5*side, 10, 2, 2, "f") -- наколенник
+            line({5*side-2, 0, -2}, {5*side+2, 0, -2}, {5*side+2, 0, 5}, {5*side-2, 0, 5}, {5*side-2, 0, -2})
+            line({5*side-2, 0, -2}, {5*side, 2.5, 0}, {5*side+2, 0, -2})
+            line({5*side-2, 0, 5}, {5*side, 2.5, 0}, {5*side+2, 0, 5})
+        end
     end
 
+    -- РЫЦАРЬ 1: держит меня левой рукой и защищается щитом
+    torso(18)
+    legs()
     limb({-9, 31, 0}, {-11, 23, 6}, 1.4)
     limb({-11, 23, 6}, {-6, 28, 12}, 1.1)
     palm(-6, 28, 15, -1)
+    limb({9, 31, 0}, {14, 25, 5}, 1.4)
+    limb({14, 25, 5}, {11, 30, 13}, 1.1)
+    line({5, 39, 14}, {17, 39, 14}, {17, 29, 14}, {11, 20, 14}, {5, 29, 14}, {5, 39, 14}) -- щит
+    line({11, 39, 14.5}, {11, 20, 14.5})
+    line({5, 32, 14.5}, {17, 32, 14.5})
+    ring(11, 32, 15, 2.5, "f")
 
-    limb({9, 31, 0}, {13, 24, 2}, 1.4)
-    limb({13, 24, 2}, {13, 23, 8}, 1.1)
-    for i = 0, 3 do -- пальцы обхватывают рукоять
-        local y = 21.5 + i * 1.4
-        add(fingers, {13, y, 8}, {15, y, 9}, {15, y, 11}, {13, y, 12}, {11.5, y, 11})
+    -- РЫЦАРЬ 2: двумя руками держит меч и нападает
+    enemy = true
+    torso(18, 0.5)
+    legs()
+    for _, side in ipairs({ -1, 1 }) do
+        limb({9*side, 31, 0}, {10*side, 24, 8}, 1.4)
+        limb({10*side, 24, 8}, {-3 + 1.5*side, 30, 16}, 1.1)
     end
-    add(fingers, {11.5, 23, 8.5}, {11, 25, 10}, {12.5, 27, 11})
+    enemy = false
 
-    line({13, 19, 10}, {13, 28, 10})                                  -- рукоять
-    ring(13, 18.5, 10, 1, "f")
-    line({8, 28, 10}, {18, 28, 10}, {17, 29.5, 10}, {9, 29.5, 10}, {8, 28, 10}) -- гарда
-    line({11.2, 29.5, 10}, {11.2, 49, 10}, {13, 54, 10}, {14.8, 49, 10}, {14.8, 29.5, 10}) -- клинок
-    line({13, 29.5, 10}, {13, 51, 10})
+    -- меч в мировых координатах: замах и удар по щиту
+    local grip = Vector3.new(3, 30, 36)
+    local strike = (Vector3.new(11, 33, 15) - grip).Unit
+    local raised = Vector3.new(0, 1, 0.25).Unit
+    local swing = (math.sin(os.clock() * 2) + 1) / 2
+    local dir = raised:Lerp(strike, swing).Unit
+    local right = dir:Cross(Vector3.new(0, 1, 0))
+    right = right.Magnitude > 0.01 and right.Unit or Vector3.new(1, 0, 0)
+    local up = right:Cross(dir).Unit
+    local function pt(along, side, height)
+        local v = grip + dir * along + right * (side or 0) + up * (height or 0)
+        return { v.X, v.Y, v.Z }
+    end
+    line(pt(-5), pt(3))                                  -- рукоять
+    line(pt(3, -5), pt(3, 5))                            -- гарда
+    line(pt(3, -1.6), pt(19, -1.6), pt(23), pt(19, 1.6), pt(3, 1.6)) -- клинок
+    line(pt(3), pt(21))
+    for _, along in ipairs({ -3, -1.5, 0, 1.5 }) do      -- пальцы на рукояти
+        add(fingers, pt(along, -2, 0), pt(along, 0, 2), pt(along, 2, 0), pt(along, 0, -2), pt(along, -2, 0))
+    end
     return body, fingers, { -6, 28, 15 }
 end
 
-local function drawRobot(items, move, hrp, base)
-    local bodyLines, fingerLines, hand = robotShape(Model.cycle)
+-- средняя длина моих деталей (для ровной раскладки и подсчета)
+local function partLength(item)
+    return math.clamp(item.length or 3, 1, 8)
+end
+
+function Model.estimate(items)
     local k = Model.robot / 40
+    local bodyLines, fingerLines = robotShape(Model.cycle, Model.handGap / k)
+    local total = 0
+    for _, list in ipairs({ bodyLines, fingerLines }) do
+        for _, l in ipairs(list) do
+            local a, b = l[1], l[2]
+            total += Vector3.new(b[1] - a[1], b[2] - a[2], b[3] - a[3]).Magnitude * k
+        end
+    end
+    local sum = 0
+    for _, item in ipairs(items) do sum += partLength(item) end
+    local average = #items > 0 and sum / #items or 3
+    return math.ceil(total / average)
+end
+
+local function drawRobot(items, move, hrp, base)
+    local k = Model.robot / 40
+    local bodyLines, fingerLines, hand = robotShape(Model.cycle, Model.handGap / k)
     local feet = Model.platformY or (hrp.Position.Y - 3)
     local anchor = Vector3.new(hrp.Position.X, feet - Model.handGap, hrp.Position.Z)
     local frame = base.Rotation + anchor
@@ -382,16 +439,20 @@ local function drawRobot(items, move, hrp, base)
             table.insert(segs, { a = a, dir = (b - a) / len, len = len })
             total = total + len
         end
-        local index, passed = 1, 0
-        for i, item in ipairs(list) do
-            local d = (i - 0.5) / #list * total
+        local sum = 0
+        for _, item in ipairs(list) do sum += partLength(item) end
+        local index, passed, used = 1, 0, 0
+        for _, item in ipairs(list) do
+            local size = partLength(item)
+            local d = (used + size / 2) / sum * total -- длинная деталь занимает больше места
+            used += size
             while index < #segs and d > passed + segs[index].len do
                 passed = passed + segs[index].len
                 index = index + 1
             end
             local seg = segs[index]
             local pos = seg.a + seg.dir * (d - passed)
-            move(item, pos, (item.long or item.short) and CFrame.lookAt(pos, pos + seg.dir) or nil)
+            move(item, pos, CFrame.lookAt(pos, pos + seg.dir)) -- деталь ложится под углом линии
         end
     end
 
@@ -700,8 +761,17 @@ local platformConn = RunService.Heartbeat:Connect(function()
     end
 
     local top = Model.platformY
-    if not top or feet < top - 6 or feet > top + 60 then
-        top = feet - 0.1 -- включение, респавн или телепорт
+    local flying = hum.PlatformStand or hrp.Anchored
+    for _, child in ipairs(hrp:GetChildren()) do
+        if child:IsA("BodyVelocity") or child:IsA("BodyPosition") or child:IsA("LinearVelocity")
+            or child:IsA("AlignPosition") or child:IsA("VectorForce") then
+            flying = true
+        end
+    end
+    platform.CanCollide = not flying -- на флае платформа не мешает лететь вниз
+
+    if not top or flying or feet < top - 1 or feet > top + 60 then
+        top = feet - 0.1 -- включение, флай, респавн или телепорт
     elseif hrp.AssemblyLinearVelocity.Y > 1 and feet - 1.5 > top then
         top = feet - 1.5 -- прыжок: поднимаемся вместе со мной
     end
@@ -728,7 +798,7 @@ end
 getgenv().HerobrineModelsStop = shutdown
 
 local window = Instance.new("Frame")
-window.Size = UDim2.new(0, 170, 0, 204)
+window.Size = UDim2.new(0, 170, 0, 232)
 window.Position = UDim2.new(0.5, -85, 0.55, 0)
 window.Active = true
 window.Draggable = true
@@ -762,7 +832,7 @@ local collapsed = false
 local hideBtn
 hideBtn = button("—", 110, 4, 26, function()
     collapsed = not collapsed
-    window.Size = UDim2.new(0, 170, 0, collapsed and 32 or 204)
+    window.Size = UDim2.new(0, 170, 0, collapsed and 32 or 232)
     hideBtn.Text = collapsed and "+" or "—"
 end)
 button("X", 138, 4, 26, shutdown)
@@ -871,6 +941,19 @@ table.insert(connections, UserInputService.InputBegan:Connect(function(input, gp
     if gp then return end
     if input.KeyCode == Enum.KeyCode.RightControl then
         ballsGui.Enabled = not ballsGui.Enabled
+    end
+end))
+
+local partsLabel = button("", 6, 202, 158, function() end)
+local lastCount = 0
+table.insert(connections, RunService.Heartbeat:Connect(function()
+    if os.clock() - lastCount < 0.5 then return end
+    lastCount = os.clock()
+    if Model.index == 4 then
+        local have = ballsActive and #controlledBalls or #collectUnanchored()
+        partsLabel.Text = "парты " .. have .. " / ~" .. Model.estimate(controlledBalls)
+    else
+        partsLabel.Text = "парты " .. #controlledBalls
     end
 end))
 
