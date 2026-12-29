@@ -211,6 +211,16 @@ local function claimPart(part)
         turn = CFrame.Angles(math.pi / 2, 0, 0)
     end
 
+    local axisSize = { size.X, size.Y, size.Z }
+    local longAxis, thinAxis = 1, 2
+    for i = 1, 3 do
+        if axisSize[i] > axisSize[longAxis] then longAxis = i end
+    end
+    thinAxis = longAxis % 3 + 1
+    for i = 1, 3 do
+        if i ~= longAxis and axisSize[i] < axisSize[thinAxis] then thinAxis = i end
+    end
+
     local gyro = Instance.new("BodyGyro")
     gyro.Name = "ThreeBallGyro"
     gyro.MaxTorque = Vector3.zero
@@ -221,6 +231,9 @@ local function claimPart(part)
     return {
         part = part,
         long = long,
+        longAxis = longAxis,
+        thinAxis = thinAxis,
+        face = math.clamp(dims[3] * dims[2], 0.5, 16),
         square = math.abs(size.X - size.Z) <= 0.15 * math.max(size.X, size.Z),
         short = not long and dims[2] <= SHORT_WIDTH and dims[3] >= dims[2] * 1.5,
         length = dims[3],
@@ -241,218 +254,227 @@ local Model = { on = false, index = 1, cycle = 1, number = 1, gap = 20, -- gap: 
     handGap = 13,     -- на сколько студов руки ниже моих ног
     platformY = nil } -- высота верха платформы
 
--- РЫЦАРЬ: линии тела и отдельно линии пальцев, точка = {x, y, вперед}
-local function robotShape(cycle, gap) -- gap: расстояние от рук до меня в размерах рыцаря
-    local body, fingers = {}, {}
-    local enemy = false -- true: точки разворачиваются для второго рыцаря (лицом к первому)
-    local function add(list, ...)
-        local p = { ... }
-        if enemy then
-            for i, v in ipairs(p) do p[i] = { -v[1], v[2], 52 - v[3] } end
-        end
-        for i = 1, #p - 1 do
-            table.insert(list, { p[i], p[i + 1] })
+-- РЫЦАРЬ-ОБОЛОЧКА: точки только на внешней поверхности, внутри пусто
+-- координаты фигуры: Vector3(x, y, вперед)
+local V = Vector3.new
+local GOLDEN = 2.39996
+local DENSITY = 1.6 -- площадь на одну точку поверхности
+
+local function buildShell(cycle, gap)
+    local solids, body, fingers = {}, {}, {}
+    local enemy = false -- true: второй рыцарь, развернут лицом к первому
+
+    local function P(p) return enemy and V(-p.X, p.Y, 52 - p.Z) or p end
+    local function tube(a, b, ra, rb, flat)
+        a, b = P(a), P(b)
+        table.insert(solids, { a = a, u = (b - a).Unit, len = (b - a).Magnitude, ra = ra, rb = rb or ra, flat = flat or 1 })
+    end
+    local function ball(c, r)
+        table.insert(solids, { a = P(c), len = 0, ra = r, rb = r, flat = 1 })
+    end
+    local function point(list, p, t, n) table.insert(list, { p = p, t = t.Unit, n = n.Unit }) end
+    local function line(list, ...) -- тонкие элементы: пальцы, щель шлема, перо
+        local pts = { ... }
+        for i = 1, #pts - 1 do
+            local a, b = P(pts[i]), P(pts[i + 1])
+            local d = b - a
+            local n = d:Cross(V(0, 1, 0))
+            if n.Magnitude < 0.01 then n = V(1, 0, 0) end
+            local count = math.max(1, math.ceil(d.Magnitude / 1.2))
+            for j = 1, count do point(list, a + d * ((j - 0.5) / count), d, n) end
         end
     end
-    local function line(...) add(body, ...) end
 
-    -- круг: axis "y" лежачий, "f" лицом вперед, "x" боком
-    local function ring(x, y, f, r, axis)
-        local pts = {}
-        for i = 0, 10 do
-            local a = i / 10 * math.pi * 2
-            local c, s = math.cos(a) * r, math.sin(a) * r
-            if axis == "y" then
-                pts[#pts + 1] = { x + c, y, f + s }
-            elseif axis == "f" then
-                pts[#pts + 1] = { x + c, y + s, f }
-            else
-                pts[#pts + 1] = { x, y + s, f + c }
-            end
-        end
-        line(table.unpack(pts))
-    end
-
-    -- толстая рука или нога
-    local function limb(a, b, w)
-        local upright = math.abs(b[2] - a[2]) >= math.abs(b[3] - a[3])
-        local second = upright and 3 or 2
-        for _, o in ipairs({ { 1, w }, { 1, -w }, { second, w }, { second, -w } }) do
-            local p, q = { a[1], a[2], a[3] }, { b[1], b[2], b[3] }
-            p[o[1]] += o[2]
-            q[o[1]] += o[2]
-            line(p, q)
-        end
-        ring(b[1], b[2], b[3], w, upright and "y" or "f")
-    end
-
-    local function torso(waist, tilt) -- tilt: наклон головы вниз
-        tilt = tilt or 0
-        local chest, top = waist + 9, waist + 14
-        for _, f in ipairs({ -3, 3 }) do
-            line({-4, waist, f}, {4, waist, f}, {7, chest, f}, {8, top, f}, {-8, top, f}, {-7, chest, f}, {-4, waist, f})
-        end
-        for _, c in ipairs({ {-4, waist}, {4, waist}, {-7, chest}, {7, chest}, {-8, top}, {8, top} }) do
-            line({c[1], c[2], -3}, {c[1], c[2], 3})
-        end
-        line({-4.5, waist + 2, 3}, {4.5, waist + 2, 3})         -- пояс
-        line({-7, chest, 3}, {0, chest - 3, 3.5}, {7, chest, 3}) -- нагрудник
-        line({0, waist, 3}, {0, top, 3})
-        for _, side in ipairs({ -1, 1 }) do                      -- круглые плечи
-            ring(9 * side, top, 0, 3.5, "y")
-            ring(9 * side, top, 0, 3.5, "f")
-            ring(9 * side, top, 0, 3.5, "x")
-        end
-        -- круглая голова в шлеме
-        local h = top + 7
-        local hf = tilt * 3
-        local eye = h + 0.8 - tilt * 2.5
-        ring(0, top + 1.5, 0, 2, "y")
-        ring(0, h, hf, 4.5, "y")
-        ring(0, h + 2.8, hf, 3.5, "y")
-        ring(0, h - 2.8, hf, 3.5, "y")
-        ring(0, h, hf, 4.5, "f")
-        ring(0, h, hf, 4.5, "x")
-        line({-3, eye, hf + 4}, {0, eye, hf + 4.8}, {3, eye, hf + 4}) -- щель шлема
-        line({0, eye, hf + 4.8}, {0, h - 3.5, hf + 3})
-        line({0, h + 4.5, hf}, {0, h + 8, hf - 2}, {0, h + 6, hf - 6})      -- перо
-    end
-
-    -- открытая ладонь с пятью пальцами, side: -1 левая, 1 правая
-    local function palm(x, y, f, side)
-        line({x-3, y, f-3}, {x+3, y, f-3}, {x+3, y, f+3}, {x-3, y, f+3}, {x-3, y, f-3})
+    local function palm(c, side)
+        tube(c + V(0, 0, -3), c + V(0, 0, 3), 3, 3)
         for i = 0, 3 do
-            local fx = x - 2.4 + i * 1.6
-            add(fingers, {fx, y, f+3}, {fx, y, f+6}, {fx, y+1.5, f+8}, {fx, y+3.5, f+8.5})
+            local o = c + V(-2.4 + i * 1.6, 1.5, 0)
+            line(fingers, o + V(0, 0, 3), o + V(0, 0, 6), o + V(0, 1, 8), o + V(0, 3, 8.5))
         end
-        add(fingers, {x + 3*side, y, f-1}, {x + 5*side, y+0.5, f+1.5}, {x + 5.5*side, y+3, f+3})
+        line(fingers, c + V(3*side, 1, -1), c + V(5*side, 1.5, 1.5), c + V(5.5*side, 3.5, 3))
     end
 
-    if cycle == 1 then -- без ног, смотрит на меня сверху и держит обеими руками
-        local waist = 30 + gap - 6
-        local top = waist + 14
-        local elbow = (30 + top) / 2
-        torso(waist, 1)
-        for _, side in ipairs({ -1, 1 }) do
-            limb({9*side, top - 1, 0}, {13*side, elbow, 7}, 1.4)
-            limb({13*side, elbow, 7}, {5*side, 30, 13}, 1.1)
-            palm(5*side, 30, 16, side)
-        end
-        return body, fingers, { 0, 30, 16 }
+    local function torso(waist)
+        tube(V(0, waist, 0), V(0, waist + 9, 0), 4.5, 7.5, 0.5)
+        tube(V(0, waist + 9, 0), V(0, waist + 14, 0), 7.5, 8, 0.45)
+        ball(V(-9, waist + 14, 0), 3.5)
+        ball(V(9, waist + 14, 0), 3.5)
+        tube(V(0, waist + 14, 0), V(0, waist + 17, 0), 2.2)
+        local head = V(0, waist + 21, 0)
+        ball(head, 4.5)
+        line(body, head + V(-3, 1, 3.8), head + V(0, 1, 4.8), head + V(3, 1, 3.8)) -- щель шлема
+        line(body, head + V(0, 1, 4.8), head + V(0, -3, 3.8))
+        line(body, head + V(0, 4.6, 0), head + V(0, 8, -2), head + V(0, 6, -6))    -- перо
+    end
+
+    local function arm(shoulder, elbow, hand)
+        tube(shoulder, elbow, 1.9, 1.6)
+        ball(elbow, 1.8)
+        tube(elbow, hand, 1.6, 1.3)
     end
 
     local function legs()
-        for _, side in ipairs({ -1, 1 }) do
-            limb({3.5*side, 18, 0}, {4.5*side, 10, 1}, 1.7)
-            limb({4.5*side, 10, 1}, {5*side, 1.5, 0}, 1.3)
-            ring(4.5*side, 10, 2, 2, "f") -- наколенник
-            line({5*side-2, 0, -2}, {5*side+2, 0, -2}, {5*side+2, 0, 5}, {5*side-2, 0, 5}, {5*side-2, 0, -2})
-            line({5*side-2, 0, -2}, {5*side, 2.5, 0}, {5*side+2, 0, -2})
-            line({5*side-2, 0, 5}, {5*side, 2.5, 0}, {5*side+2, 0, 5})
+        for _, s in ipairs({ -1, 1 }) do
+            tube(V(3.2*s, 18, 0), V(4.5*s, 10, 1), 2.4, 1.9)
+            ball(V(4.5*s, 10, 1), 2.1)
+            tube(V(4.5*s, 10, 1), V(5*s, 1.5, 0), 1.9, 1.5)
+            tube(V(5*s, 1, -2), V(5*s, 1, 4), 1.7)
         end
     end
 
-    -- РЫЦАРЬ 1: держит меня левой рукой и защищается щитом
-    torso(18)
-    legs()
-    limb({-9, 31, 0}, {-11, 23, 6}, 1.4)
-    limb({-11, 23, 6}, {-6, 28, 12}, 1.1)
-    palm(-6, 28, 15, -1)
-    limb({9, 31, 0}, {14, 25, 5}, 1.4)
-    limb({14, 25, 5}, {11, 30, 13}, 1.1)
-    line({5, 39, 14}, {17, 39, 14}, {17, 29, 14}, {11, 20, 14}, {5, 29, 14}, {5, 39, 14}) -- щит
-    line({11, 39, 14.5}, {11, 20, 14.5})
-    line({5, 32, 14.5}, {17, 32, 14.5})
-    ring(11, 32, 15, 2.5, "f")
-
-    -- РЫЦАРЬ 2: двумя руками держит меч и нападает
-    enemy = true
-    torso(18, 0.5)
-    legs()
-    for _, side in ipairs({ -1, 1 }) do
-        limb({9*side, 31, 0}, {10*side, 24, 8}, 1.4)
-        limb({10*side, 24, 8}, {-3 + 1.5*side, 30, 16}, 1.1)
+    local hand
+    if cycle == 1 then -- без ног, смотрит на меня сверху, держит обеими руками
+        local waist = 30 + gap - 6
+        local top = waist + 14
+        torso(waist)
+        for _, s in ipairs({ -1, 1 }) do
+            arm(V(9*s, top, 0), V(13*s, (30 + top) / 2, 7), V(5*s, 30, 13))
+            palm(V(5*s, 30, 16), s)
+        end
+        hand = V(0, 30, 16)
+    else
+        torso(18) -- рыцарь 1: держит меня и закрывается щитом
+        legs()
+        arm(V(-9, 32, 0), V(-11, 23, 6), V(-6, 28, 12))
+        palm(V(-6, 28, 15), -1)
+        arm(V(9, 32, 0), V(14, 25, 5), V(11, 30, 13))
+        for y = 20, 39, 1.3 do -- щит
+            local half = y >= 29 and 6 or 6 * (y - 20) / 9
+            for x = -half, half, 1.3 do
+                point(body, V(11 + x, y, 14.5), V(0, 1, 0), V(0, 0, 1))
+            end
+        end
+        enemy = true -- рыцарь 2: двумя руками держит меч
+        torso(18)
+        legs()
+        for _, s in ipairs({ -1, 1 }) do
+            arm(V(9*s, 32, 0), V(10*s, 24, 8), V(-3 + 1.5*s, 30, 16))
+        end
+        enemy = false
+        hand = V(-6, 28, 15)
     end
-    enemy = false
 
-    -- меч в мировых координатах: замах и удар по щиту
-    local grip = Vector3.new(3, 30, 36)
-    local strike = (Vector3.new(11, 33, 15) - grip).Unit
-    local raised = Vector3.new(0, 1, 0.25).Unit
+    -- наружные точки: те, что внутри другой части тела, выбрасываются
+    local function inside(p, own)
+        for _, s in ipairs(solids) do
+            if s ~= own then
+                local q = p - s.a
+                if s.len > 0 then
+                    local t = q:Dot(s.u) / s.len
+                    if t > 0 and t < 1 then
+                        q = q - s.u * (t * s.len)
+                        q = V(q.X, q.Y, q.Z / s.flat)
+                        if q.Magnitude < (s.ra + (s.rb - s.ra) * t) * 0.93 then return true end
+                    end
+                elseif q.Magnitude < s.ra * 0.93 then
+                    return true
+                end
+            end
+        end
+        return false
+    end
+
+    for _, s in ipairs(solids) do
+        if s.len > 0 then
+            local e1 = s.u:Cross(V(0, 0, 1))
+            if e1.Magnitude < 0.1 then e1 = s.u:Cross(V(1, 0, 0)) end
+            e1 = e1.Unit
+            local e2 = s.u:Cross(e1)
+            local count = math.ceil(math.pi * (s.ra + s.rb) * s.len * (1 + s.flat) / 2 / DENSITY)
+            for i = 1, count do
+                local t = (i - 0.5) / count
+                local out = e1 * math.cos(i * GOLDEN) + e2 * math.sin(i * GOLDEN)
+                local o = out * (s.ra + (s.rb - s.ra) * t)
+                local p = s.a + s.u * (s.len * t) + V(o.X, o.Y, o.Z * s.flat)
+                if not inside(p, s) then point(body, p, s.u, out) end
+            end
+        else
+            local count = math.ceil(4 * math.pi * s.ra * s.ra / DENSITY)
+            for i = 1, count do
+                local y = 1 - 2 * (i - 0.5) / count
+                local r = math.sqrt(math.max(0, 1 - y * y))
+                local out = V(math.cos(i * GOLDEN) * r, y, math.sin(i * GOLDEN) * r)
+                local p = s.a + out * s.ra
+                local side = out:Cross(V(0, 1, 0))
+                if side.Magnitude < 0.01 then side = V(1, 0, 0) end
+                if not inside(p, s) then point(body, p, side, out) end
+            end
+        end
+    end
+    return body, fingers, hand
+end
+
+-- меч второго рыцаря (движется: замах и удар по щиту)
+local function swordPoints()
+    local list = {}
+    local grip = V(3, 30, 36)
     local swing = (math.sin(os.clock() * 2) + 1) / 2
-    local dir = raised:Lerp(strike, swing).Unit
-    local right = dir:Cross(Vector3.new(0, 1, 0))
-    right = right.Magnitude > 0.01 and right.Unit or Vector3.new(1, 0, 0)
-    local up = right:Cross(dir).Unit
-    local function pt(along, side, height)
-        local v = grip + dir * along + right * (side or 0) + up * (height or 0)
-        return { v.X, v.Y, v.Z }
+    local dir = V(0, 1, 0.25).Unit:Lerp((V(11, 33, 15) - grip).Unit, swing).Unit
+    local right = dir:Cross(V(0, 1, 0))
+    right = right.Magnitude > 0.01 and right.Unit or V(1, 0, 0)
+    local normal = right:Cross(dir).Unit
+    local function add(along, side, t)
+        table.insert(list, { p = grip + dir * along + right * side, t = t, n = normal })
     end
-    line(pt(-5), pt(3))                                  -- рукоять
-    line(pt(3, -5), pt(3, 5))                            -- гарда
-    line(pt(3, -1.6), pt(19, -1.6), pt(23), pt(19, 1.6), pt(3, 1.6)) -- клинок
-    line(pt(3), pt(21))
-    for _, along in ipairs({ -3, -1.5, 0, 1.5 }) do      -- пальцы на рукояти
-        add(fingers, pt(along, -2, 0), pt(along, 0, 2), pt(along, 2, 0), pt(along, 0, -2), pt(along, -2, 0))
+    for along = -5, 3, 1.3 do add(along, 0, dir) end       -- рукоять
+    for side = -5, 5, 1.3 do add(3, side, right) end       -- гарда
+    for along = 4.5, 20, 1.5 do                            -- клинок
+        add(along, -1.6, dir)
+        add(along, 1.6, dir)
     end
-    return body, fingers, { -6, 28, 15 }
+    add(21.5, 0, dir)
+    add(23, 0, dir)
+    return list
 end
 
--- средняя длина моих деталей (для ровной раскладки и подсчета)
-local function partLength(item)
-    return math.clamp(item.length or 3, 1, 8)
-end
-
-function Model.estimate(items)
-    local k = Model.robot / 40
-    local bodyLines, fingerLines = robotShape(Model.cycle, Model.handGap / k)
-    local total = 0
-    for _, list in ipairs({ bodyLines, fingerLines }) do
-        for _, l in ipairs(list) do
-            local a, b = l[1], l[2]
-            total += Vector3.new(b[1] - a[1], b[2] - a[2], b[3] - a[3]).Magnitude * k
-        end
+local shellCache = {}
+local function getShell()
+    local gap = math.floor(Model.handGap / (Model.robot / 40) * 2 + 0.5) / 2
+    local key = Model.cycle .. ":" .. gap
+    local c = shellCache[key]
+    if not c then
+        local body, fingers, hand = buildShell(Model.cycle, gap)
+        c = { body = body, fingers = fingers, hand = hand }
+        shellCache = { [key] = c }
     end
-    local sum = 0
-    for _, item in ipairs(items) do sum += partLength(item) end
-    local average = #items > 0 and sum / #items or 3
-    return math.ceil(total / average)
+    return c
 end
 
 local function drawRobot(items, move, hrp, base)
+    local shell = getShell()
+    local hand = shell.hand
     local k = Model.robot / 40
-    local bodyLines, fingerLines, hand = robotShape(Model.cycle, Model.handGap / k)
     local feet = Model.platformY or (hrp.Position.Y - 3)
-    local anchor = Vector3.new(hrp.Position.X, feet - Model.handGap, hrp.Position.Z)
+    local anchor = V(hrp.Position.X, feet - Model.handGap, hrp.Position.Z)
     local frame = base.Rotation + anchor
 
-    -- рыцарь стоит СЗАДИ меня и смотрит туда же, куда я
-    local function world(p)
-        return frame * (Vector3.new(p[1] - hand[1], p[2] - hand[2], hand[3] - p[3]) * k)
+    local body = shell.body
+    if Model.cycle == 2 then
+        body = table.clone(body)
+        for _, q in ipairs(swordPoints()) do table.insert(body, q) end
     end
 
-    local function spread(list, lines)
-        local segs, total = {}, 0
-        for _, l in ipairs(lines) do
-            local a, b = world(l[1]), world(l[2])
-            local len = (b - a).Magnitude
-            table.insert(segs, { a = a, dir = (b - a) / len, len = len })
-            total = total + len
-        end
-        local sum = 0
-        for _, item in ipairs(list) do sum += partLength(item) end
-        local index, passed, used = 1, 0, 0
-        for _, item in ipairs(list) do
-            local size = partLength(item)
-            local d = (used + size / 2) / sum * total -- длинная деталь занимает больше места
-            used += size
-            while index < #segs and d > passed + segs[index].len do
-                passed = passed + segs[index].len
-                index = index + 1
-            end
-            local seg = segs[index]
-            local pos = seg.a + seg.dir * (d - passed)
-            move(item, pos, CFrame.lookAt(pos, pos + seg.dir)) -- деталь ложится под углом линии
+    local function direction(d) return frame:VectorToWorldSpace(V(d.X, d.Y, -d.Z)) end
+
+    local function spread(list, points)
+        for i, item in ipairs(list) do
+            local q = points[math.floor((i - 0.5) / #list * #points) + 1]
+            local d = q.p - hand
+            local pos = frame * (V(d.X, d.Y, -d.Z) * k) -- рыцарь сзади меня
+
+            -- длинная сторона вдоль тела, тонкая наружу: деталь ложится на поверхность
+            local n = direction(q.n)
+            local t = direction(q.t)
+            t = t - n * t:Dot(n)
+            if t.Magnitude < 0.01 then t = n:Cross(V(0, 1, 0)) end
+            if t.Magnitude < 0.01 then t = V(1, 0, 0) end
+            local axes = {}
+            axes[item.longAxis] = t.Unit
+            axes[item.thinAxis] = n
+            local m = 6 - item.longAxis - item.thinAxis
+            axes[m] = axes[m % 3 + 1]:Cross(axes[(m + 1) % 3 + 1])
+            local goal = CFrame.fromMatrix(pos, axes[1], axes[2], axes[3])
+            move(item, pos, goal * item.turn:Inverse())
         end
     end
 
@@ -466,15 +488,26 @@ local function drawRobot(items, move, hrp, base)
         end
         table.insert(toFinger and fingerItems or bodyItems, item)
     end
-    if squares == 0 then -- таких деталей нет: пальцам отдаем каждую четвертую
+    if squares == 0 then
         bodyItems, fingerItems = {}, {}
         for i, item in ipairs(items) do
-            table.insert(i % 4 == 0 and fingerItems or bodyItems, item)
+            table.insert(i % 8 == 0 and fingerItems or bodyItems, item)
         end
     end
 
-    spread(bodyItems, bodyLines)
-    spread(fingerItems, fingerLines)
+    spread(bodyItems, body)
+    spread(fingerItems, shell.fingers)
+end
+
+-- сколько деталей нужно, чтобы закрыть всю оболочку
+function Model.estimate(items)
+    local shell = getShell()
+    local k = Model.robot / 40
+    local points = #shell.body + #shell.fingers + (Model.cycle == 2 and #swordPoints() or 0)
+    local sum = 0
+    for _, item in ipairs(items) do sum += item.face or 4 end
+    local face = #items > 0 and sum / #items or 4
+    return math.ceil(points * DENSITY * k * k / face)
 end
 
 function Model.draw(items, move, hrp, spin)
