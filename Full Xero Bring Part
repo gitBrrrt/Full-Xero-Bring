@@ -54,6 +54,7 @@ end
 -- ==================== МОДЕЛИ (незакрепленные детали) ====================
 local BALL_DISTANCE = 46
 local ARRIVE_HEIGHT = 30 -- куда детали прилетают сначала (над моим персонажем)
+local LOOP_TIME = 8 -- секунд на одну фигуру в Loop Mod
 local TPA_HEIGHT = 15 -- высота деталей над персонажем в TPA-Me
 local BALL_HEIGHT = 36 -- высота шарика над головой и под ногами
 local BALL_SPIN = 2 -- вращение шарика вокруг своей оси (радиан в секунду)
@@ -249,7 +250,7 @@ end
 
 -- МОДЕЛИ: Magic / Galax / Pattern
 local Model = { on = false, index = 1, cycle = 1, number = 1, gap = 20, -- gap: расстояние колец Galax от шара
-    names = { "Magic", "Galax", "Pattern", "Robot" }, cycles = { 1, 2, 2, 2 },
+    names = { "Magic", "Galax", "Pattern", "Robot", "Mod" }, cycles = { 1, 2, 2, 2, 1 },
     robot = 40,       -- размер робота (меняется кнопками distance)
     handGap = 13,     -- на сколько студов руки ниже моих ног
     platformY = nil } -- высота верха платформы
@@ -499,15 +500,281 @@ local function drawRobot(items, move, hrp, base)
     spread(fingerItems, shell.fingers)
 end
 
--- сколько деталей нужно, чтобы закрыть всю оболочку
-function Model.estimate(items)
-    local shell = getShell()
-    local k = Model.robot / 40
-    local points = #shell.body + #shell.fingers + (Model.cycle == 2 and #swordPoints() or 0)
-    local sum = 0
-    for _, item in ipairs(items) do sum += item.face or 4 end
-    local face = #items > 0 and sum / #items or 4
-    return math.ceil(points * DENSITY * k * k / face)
+-- ФИГУРЫ ИЗ ПАРТОВ (поле Mod)
+local V = Vector3.new
+local TAU = math.pi * 2
+local MODS = {
+    { "Sphere", "Шар" }, { "Cube", "Куб" }, { "Pyramid", "Пирамида" }, { "Ring", "Бублик" },
+    { "Spiral", "Спираль" }, { "DNA", "ДНК" }, { "Tornado", "Торнадо" }, { "Wave", "Волна" },
+    { "Heart", "Сердце" }, { "Star", "Звезда" }, { "Wings", "Крылья" }, { "Crown", "Корона" },
+    { "Infinity", "Бесконечность" }, { "Sword", "Меч" }, { "Shield", "Щит" }, { "House", "Дом" },
+    { "Tree", "Дерево" },
+    { "Chicken", "Курица" }, { "Pig", "Свинья" }, { "Chick", "Цыпленок" }, { "Duck", "Утка" },
+    { "Magic", "Шары с лучами" }, { "Galax", "Планета с кольцами" }, { "Pattern", "Узор из шаров" }, { "Robot", "Рыцарь" },
+}
+Model.mod = "Sphere"
+Model.modSize = 20
+
+-- точка на ломаных линиях, u от 0 до 1
+local function onLines(lines, u)
+    local total, list = 0, {}
+    for _, l in ipairs(lines) do
+        for i = 1, #l - 1 do
+            local len = (l[i + 1] - l[i]).Magnitude
+            table.insert(list, { l[i], l[i + 1], len })
+            total += len
+        end
+    end
+    local d = u * total
+    for _, s in ipairs(list) do
+        if d <= s[3] then return s[1]:Lerp(s[2], d / s[3]) end
+        d -= s[3]
+    end
+    return list[#list][2]
+end
+
+local CUBE = {
+    { V(-1,-1,-1), V(1,-1,-1), V(1,-1,1), V(-1,-1,1), V(-1,-1,-1) },
+    { V(-1,1,-1), V(1,1,-1), V(1,1,1), V(-1,1,1), V(-1,1,-1) },
+    { V(-1,-1,-1), V(-1,1,-1) }, { V(1,-1,-1), V(1,1,-1) },
+    { V(1,-1,1), V(1,1,1) }, { V(-1,-1,1), V(-1,1,1) },
+}
+local PYRAMID = {
+    { V(-1,-0.7,-1), V(1,-0.7,-1), V(1,-0.7,1), V(-1,-0.7,1), V(-1,-0.7,-1), V(0,1,0), V(1,-0.7,1) },
+    { V(1,-0.7,-1), V(0,1,0), V(-1,-0.7,1) },
+}
+local STAR = { {} }
+for i = 0, 10 do
+    local a = i / 10 * TAU
+    local r = i % 2 == 0 and 1 or 0.42
+    STAR[1][i + 1] = V(math.sin(a) * r, math.cos(a) * r, 0)
+end
+local WINGS = {}
+for _, s in ipairs({ -1, 1 }) do
+    local root = V(0.1 * s, 0, 0)
+    table.insert(WINGS, { root, V(0.5*s, 0.6, 0.1), V(1.2*s, 0.9, 0.2), V(1.8*s, 0.6, 0.3) })
+    for i, tip in ipairs({ V(1.8*s, 0.6, 0.3), V(1.6*s, 0.1, 0.25), V(1.3*s, -0.35, 0.2), V(0.9*s, -0.7, 0.15), V(0.45*s, -0.85, 0.1) }) do
+        table.insert(WINGS, { root, V((0.25 + (5 - i) * 0.22) * s, 0.45 - i * 0.08, 0.1), tip })
+    end
+end
+local CROWN = { {}, {} }
+for i = 0, 16 do
+    local a = i / 16 * TAU
+    CROWN[1][i + 1] = V(math.cos(a), 0, math.sin(a))
+    CROWN[2][i + 1] = V(math.cos(a), i % 2 == 0 and 0.35 or 0.9, math.sin(a))
+end
+local SWORD = {
+    { V(0,-1,0), V(0,-0.5,0) },
+    { V(-0.4,-0.5,0), V(0.4,-0.5,0) },
+    { V(-0.12,-0.5,0), V(-0.12,0.8,0), V(0,1.1,0), V(0.12,0.8,0), V(0.12,-0.5,0) },
+}
+local SHIELD = {
+    { V(-0.8,0.8,0), V(0.8,0.8,0), V(0.8,0,0), V(0,-1,0), V(-0.8,0,0), V(-0.8,0.8,0) },
+    { V(0,0.8,0), V(0,-1,0) }, { V(-0.8,0.2,0), V(0.8,0.2,0) },
+}
+local HOUSE = {
+    { V(-1,-0.8,0), V(1,-0.8,0), V(1,0.3,0), V(0,1.1,0), V(-1,0.3,0), V(-1,-0.8,0) },
+    { V(-1,0.3,0), V(1,0.3,0) },
+    { V(-0.25,-0.8,0), V(-0.25,-0.15,0), V(0.25,-0.15,0), V(0.25,-0.8,0) },
+}
+
+-- ЖИВОТНЫЕ: тело из овалов, голова смотрит вперед (-Z)
+local function animal(ovals, lines)
+    local points = {}
+    for n, o in ipairs(ovals) do
+        local c, r = o[1], o[2]
+        local avg = (r.X + r.Y + r.Z) / 3
+        local count = math.ceil(avg * avg * 500)
+        for i = 1, count do
+            local y = 1 - 2 * (i - 0.5) / count
+            local k = math.sqrt(math.max(0, 1 - y * y))
+            local d = V(math.cos(i * 2.39996) * k, y, math.sin(i * 2.39996) * k)
+            local p = c + d * r
+            local hidden = false
+            for m, other in ipairs(ovals) do
+                if m ~= n and ((p - other[1]) / other[2]).Magnitude < 0.95 then
+                    hidden = true
+                    break
+                end
+            end
+            if not hidden then
+                local t = d:Cross(V(0, 1, 0))
+                table.insert(points, { p = p, t = t.Magnitude > 0.01 and t.Unit or V(1, 0, 0) })
+            end
+        end
+    end
+    for _, l in ipairs(lines) do
+        for i = 1, #l - 1 do
+            local d = l[i + 1] - l[i]
+            local count = math.ceil(d.Magnitude * 22)
+            for j = 1, count do
+                table.insert(points, { p = l[i] + d * ((j - 0.5) / count), t = d.Unit })
+            end
+        end
+    end
+    return points
+end
+
+local function bothSides(lines, make)
+    for _, s in ipairs({ -1, 1 }) do
+        for _, l in ipairs(make(s)) do table.insert(lines, l) end
+    end
+    return lines
+end
+
+local ANIMALS = {
+    Chicken = animal({
+        { V(0, 0, 0.1), V(0.55, 0.55, 0.75) },      -- тело
+        { V(0, 0.7, -0.6), V(0.32, 0.38, 0.32) },   -- голова
+        { V(-0.52, 0.05, 0.15), V(0.12, 0.3, 0.45) },
+        { V(0.52, 0.05, 0.15), V(0.12, 0.3, 0.45) },
+    }, bothSides({
+        { V(0, 0.68, -0.9), V(0, 0.6, -1.2), V(0, 0.52, -0.9) },                              -- клюв
+        { V(0, 1.05, -0.8), V(0, 1.3, -0.7), V(0, 1.12, -0.6), V(0, 1.32, -0.48), V(0, 1.02, -0.4) }, -- гребешок
+        { V(0, 0.48, -0.88), V(0, 0.25, -0.92), V(0, 0.42, -0.8) },                           -- бородка
+        { V(0, 0.2, 0.8), V(0, 0.85, 1.15), V(0, 0.55, 0.8) },                                -- хвост
+    }, function(s) return {
+        { V(0.13*s, 0.8, -0.89), V(0.17*s, 0.8, -0.89) },
+        { V(0.25*s, -0.45, 0.1), V(0.25*s, -1.05, 0.1), V(0.25*s, -1.05, -0.3) },
+        { V(0.1*s, -1.05, -0.2), V(0.25*s, -1.05, 0.1), V(0.42*s, -1.05, -0.2) },
+    } end)),
+
+    Chick = animal({
+        { V(0, -0.3, 0), V(0.6, 0.55, 0.65) },
+        { V(0, 0.45, -0.2), V(0.45, 0.45, 0.45) },  -- большая голова
+        { V(-0.58, -0.3, 0.05), V(0.1, 0.22, 0.28) },
+        { V(0.58, -0.3, 0.05), V(0.1, 0.22, 0.28) },
+    }, bothSides({
+        { V(0, 0.42, -0.63), V(0, 0.34, -0.86), V(0, 0.26, -0.63) },
+        { V(0, 0.9, -0.2), V(0.1, 1.12, -0.15), V(0, 0.9, -0.1), V(-0.1, 1.08, -0.05) }, -- хохолок
+    }, function(s) return {
+        { V(0.18*s, 0.56, -0.62), V(0.22*s, 0.56, -0.61) },
+        { V(0.2*s, -0.8, 0), V(0.2*s, -1.05, 0), V(0.2*s, -1.05, -0.28) },
+        { V(0.08*s, -1.05, -0.2), V(0.2*s, -1.05, 0), V(0.34*s, -1.05, -0.2) },
+    } end)),
+
+    Duck = animal({
+        { V(0, -0.2, 0.15), V(0.6, 0.45, 0.95) },
+        { V(0, 0.25, -0.55), V(0.2, 0.45, 0.22) },  -- шея
+        { V(0, 0.72, -0.65), V(0.34, 0.33, 0.36) },
+        { V(0, 0.64, -1.08), V(0.22, 0.07, 0.25) }, -- плоский клюв
+        { V(-0.58, -0.12, 0.2), V(0.1, 0.26, 0.55) },
+        { V(0.58, -0.12, 0.2), V(0.1, 0.26, 0.55) },
+    }, bothSides({
+        { V(0, -0.05, 1.05), V(0, 0.35, 1.35), V(0, -0.2, 1.1) },
+    }, function(s) return {
+        { V(0.2*s, 0.85, -0.93), V(0.24*s, 0.85, -0.92) },
+        { V(0.25*s, -0.6, 0.15), V(0.25*s, -0.95, 0.15) },
+        { V(0.25*s, -0.95, 0.15), V(0.07*s, -0.97, -0.25), V(0.43*s, -0.97, -0.25), V(0.25*s, -0.95, 0.15) },
+    } end)),
+
+    Pig = animal({
+        { V(0, 0, 0.2), V(0.7, 0.65, 1) },
+        { V(0, 0.25, -0.85), V(0.52, 0.5, 0.48) },
+        { V(0, 0.15, -1.33), V(0.24, 0.18, 0.14) }, -- пятачок
+        { V(-0.4, -0.65, -0.3), V(0.18, 0.35, 0.18) },
+        { V(0.4, -0.65, -0.3), V(0.18, 0.35, 0.18) },
+        { V(-0.4, -0.65, 0.7), V(0.18, 0.35, 0.18) },
+        { V(0.4, -0.65, 0.7), V(0.18, 0.35, 0.18) },
+    }, bothSides({
+        { V(0, 0.2, 1.2), V(0.15, 0.4, 1.35), V(0, 0.55, 1.3), V(-0.12, 0.42, 1.28), V(0.02, 0.32, 1.45) }, -- хвост
+    }, function(s) return {
+        { V(0.2*s, 0.65, -0.95), V(0.55*s, 1.05, -0.9), V(0.48*s, 0.5, -0.9) }, -- ухо
+        { V(0.18*s, 0.42, -1.3), V(0.23*s, 0.42, -1.29) },
+        { V(0.08*s, 0.2, -1.48), V(0.08*s, 0.1, -1.48) },
+    } end)),
+}
+
+-- u: место детали от 0 до 1; result: точка в размерах фигуры
+local function modPoint(name, u, i, t)
+    local a = u * TAU
+    if name == "Sphere" then
+        local y = 1 - 2 * u
+        local r = math.sqrt(math.max(0, 1 - y * y))
+        return V(math.cos(i * 2.39996) * r, y, math.sin(i * 2.39996) * r)
+    elseif name == "Cube" then return onLines(CUBE, u)
+    elseif name == "Pyramid" then return onLines(PYRAMID, u)
+    elseif name == "Ring" then
+        local b = i * 2.39996
+        local r = 1 + 0.25 * math.cos(b)
+        return V(math.cos(a) * r, 0.25 * math.sin(b), math.sin(a) * r)
+    elseif name == "Spiral" then return V(math.cos(a * 5) * 0.7, u * 2 - 1, math.sin(a * 5) * 0.7)
+    elseif name == "DNA" then
+        if i % 5 == 0 then -- перекладины
+            local y = math.floor(u * 14) / 14
+            local b = y * TAU * 2
+            local w = ((i * 0.618) % 1) * 2 - 1
+            return V(math.cos(b) * 0.5 * w, y * 3 - 1.5, math.sin(b) * 0.5 * w)
+        end
+        local b = u * TAU * 2 + (i % 2) * math.pi
+        return V(math.cos(b) * 0.5, u * 3 - 1.5, math.sin(b) * 0.5)
+    elseif name == "Tornado" then
+        local r = 0.15 + u * 1.1
+        return V(math.cos(a * 8 + t * 3) * r, u * 2.4 - 1, math.sin(a * 8 + t * 3) * r)
+    elseif name == "Wave" then
+        local x = (i * 0.754877) % 1 * 2 - 1
+        local z = (i * 0.569840) % 1 * 2 - 1
+        return V(x * 1.5, math.sin(x * 4 + z * 2 + t * 4) * 0.25 - 0.7, z * 1.5)
+    elseif name == "Heart" then
+        local x = 16 * math.sin(a) ^ 3
+        local y = 13 * math.cos(a) - 5 * math.cos(2 * a) - 2 * math.cos(3 * a) - math.cos(4 * a)
+        return V(x / 16, y / 16, 0)
+    elseif name == "Star" then return onLines(STAR, u)
+    elseif name == "Wings" then
+        local p = onLines(WINGS, u)
+        local flap = math.sin(t * 4) * 0.3 * math.abs(p.X)
+        return V(p.X, p.Y + flap * 0.5, p.Z + flap * 0.5)
+    elseif name == "Crown" then return onLines(CROWN, u)
+    elseif name == "Infinity" then
+        local d = 1 + math.sin(a) ^ 2
+        return V(math.cos(a) / d * 1.4, math.sin(a) * math.cos(a) / d * 1.4, 0)
+    elseif name == "Sword" then return onLines(SWORD, u)
+    elseif name == "Shield" then return onLines(SHIELD, u)
+    elseif name == "House" then return onLines(HOUSE, u)
+    else -- Tree: ствол и три яруса
+        if u < 0.15 then return V(math.cos(i * 2.39996) * 0.15, -1 + u / 0.15 * 0.6, math.sin(i * 2.39996) * 0.15) end
+        local v = (u - 0.15) / 0.85 * 3
+        local tier = math.min(math.floor(v), 2)
+        local h = v - tier
+        local r = (0.9 - tier * 0.2) * (1 - h * 0.8)
+        return V(math.cos(i * 2.39996) * r, -0.4 + tier * 0.45 + h * 0.6, math.sin(i * 2.39996) * r)
+    end
+end
+
+-- где стоит фигура относительно меня (+Z = сзади) и крутится ли она
+local SPIN = { Sphere = true, Cube = true, Pyramid = true, Ring = true, Spiral = true, DNA = true, Crown = true, Tree = true }
+local BEHIND = { Heart = true, Star = true, Infinity = true, Sword = true, Shield = true, House = true, Wings = true,
+    Chicken = true, Pig = true, Chick = true, Duck = true }
+
+local function drawMod(items, move, hrp, base)
+    local name, size = Model.mod, Model.modSize
+    local t = Model.angle or 0
+    local offset = CFrame.new()
+    if name == "Wings" then offset = CFrame.new(0, 2, 3)
+    elseif name == "Crown" then offset = CFrame.new(0, 8, 0)
+    elseif ANIMALS[name] then offset = CFrame.new(0, size * 0.6, size * 1.8) -- животное целиком сзади меня
+    elseif BEHIND[name] then offset = CFrame.new(0, size * 0.5, size * 0.6) end
+    local frame = base * offset
+    if SPIN[name] then frame = frame * CFrame.Angles(0, t, 0) end
+    local scale = name == "Crown" and size * 0.35 or size
+
+    for i, item in ipairs(items) do
+        local u = (i - 0.5) / #items
+        local pos = ANIMALS[name] and frame.Position or frame * (modPoint(name, u, i, t) * scale)
+        local look = nil
+        local points = ANIMALS[name]
+        if points then
+            local q = points[math.floor(u * #points) + 1]
+            pos = frame * (q.p * scale)
+            if item.long or item.short then
+                look = CFrame.lookAt(pos, pos + frame:VectorToWorldSpace(q.t))
+            end
+        elseif item.long or item.short then
+            local nextPos = frame * (modPoint(name, math.min(u + 0.002, 1), i, t) * scale)
+            if (nextPos - pos).Magnitude > 0.001 then look = CFrame.lookAt(pos, nextPos) end
+        end
+        move(item, pos, look)
+    end
 end
 
 function Model.draw(items, move, hrp, spin)
@@ -543,6 +810,11 @@ function Model.draw(items, move, hrp, spin)
             end
         end
         return rest
+    end
+
+    if Model.index == 5 then
+        drawMod(items, move, hrp, base)
+        return
     end
 
     if Model.index == 4 then
@@ -758,7 +1030,7 @@ local function startBalls()
 end
 
 
--- ==================== ПЛАТФОРМА (видна только мне, только в Robot) ====================
+-- ==================== ПЛАТФОРМА (видна только мне, во всех узорах) ====================
 local platform = nil
 
 local function removePlatform()
@@ -770,7 +1042,7 @@ local function removePlatform()
 end
 
 local platformConn = RunService.Heartbeat:Connect(function()
-    if not (ballsActive and not tpaMe and Model.index == 4) then
+    if not (ballsActive and not tpaMe) then
         removePlatform()
         return
     end
@@ -831,7 +1103,7 @@ end
 getgenv().HerobrineModelsStop = shutdown
 
 local window = Instance.new("Frame")
-window.Size = UDim2.new(0, 170, 0, 232)
+window.Size = UDim2.new(0, 260, 0, 260)
 window.Position = UDim2.new(0.5, -85, 0.55, 0)
 window.Active = true
 window.Draggable = true
@@ -863,19 +1135,19 @@ title.Parent = window
 
 local collapsed = false
 local hideBtn
-hideBtn = button("—", 110, 4, 26, function()
+hideBtn = button("—", 200, 4, 26, function()
     collapsed = not collapsed
-    window.Size = UDim2.new(0, 170, 0, collapsed and 32 or 232)
+    window.Size = UDim2.new(0, 260, 0, collapsed and 32 or 260)
     hideBtn.Text = collapsed and "+" or "—"
 end)
-button("X", 138, 4, 26, shutdown)
+button("X", 228, 4, 26, shutdown)
 
 local onBtn, tpaBtn, modelName, cycleName, gapName, speedName
 local function update()
-    modelName.Text = Model.names[Model.index]
+    modelName.Text = Model.index == 5 and Model.mod or Model.names[Model.index]
     cycleName.Text = "cycle " .. Model.cycle
     local dist = BALL_DISTANCE
-    if Model.index == 2 then dist = Model.gap elseif Model.index == 4 then dist = Model.robot end
+    if Model.index == 2 then dist = Model.gap elseif Model.index == 4 then dist = Model.robot elseif Model.index == 5 then dist = Model.modSize end
     gapName.Text = "distance " .. dist
     speedName.Text = Model.index == 4 and "speed —" or ("speed " .. BALL_SPIN)
     onBtn.Text = (ballsActive and not tpaMe) and "Model: on" or "Model: off"
@@ -890,7 +1162,7 @@ local function step(dModel, dCycle)
     update()
 end
 
-onBtn = button("", 6, 34, 158, function()
+onBtn = button("", 6, 34, 248, function()
     if ballsActive and not tpaMe then
         releaseBalls()
     else
@@ -900,11 +1172,11 @@ onBtn = button("", 6, 34, 158, function()
     update()
 end)
 button("<", 6, 62, 28, function() step(-1, 0) end)
-modelName = button("", 38, 62, 94, function() end)
-button(">", 136, 62, 28, function() step(1, 0) end)
+modelName = button("", 38, 62, 184, function() end)
+button(">", 226, 62, 28, function() step(1, 0) end)
 button("<", 6, 90, 28, function() step(0, -1) end)
-cycleName = button("", 38, 90, 94, function() end)
-button(">", 136, 90, 28, function() step(0, 1) end)
+cycleName = button("", 38, 90, 184, function() end)
+button(">", 226, 90, 28, function() step(0, 1) end)
 
 -- нажатие = 1, удержание = повторять
 local function hold(btn, action, accelerate)
@@ -938,6 +1210,8 @@ end
 local function distance(delta)
     if Model.index == 2 then
         Model.gap = math.clamp(Model.gap + delta, 5, 300)
+    elseif Model.index == 5 then
+        Model.modSize = math.clamp(Model.modSize + delta, 4, 300)
     elseif Model.index == 4 then
         Model.robot = math.clamp(Model.robot + delta, 10, 300)
     else
@@ -952,14 +1226,14 @@ local function speed(delta)
     update()
 end
 local empty = function() end
-gapName = button("", 38, 118, 94, empty)
-speedName = button("", 38, 146, 94, empty)
+gapName = button("", 38, 118, 184, empty)
+speedName = button("", 38, 146, 184, empty)
 hold(button("-", 6, 118, 28, empty), function() distance(-1) end)
-hold(button("+", 136, 118, 28, empty), function() distance(1) end)
+hold(button("+", 226, 118, 28, empty), function() distance(1) end)
 hold(button("-", 6, 146, 28, empty), function(n) speed(-n) end, true)
-hold(button("+", 136, 146, 28, empty), function(n) speed(n) end, true)
+hold(button("+", 226, 146, 28, empty), function(n) speed(n) end, true)
 
-tpaBtn = button("", 6, 174, 158, function()
+tpaBtn = button("", 6, 174, 248, function()
     if tpaMe then
         tpaMe = false
         releaseBalls()
@@ -977,17 +1251,114 @@ table.insert(connections, UserInputService.InputBegan:Connect(function(input, gp
     end
 end))
 
-local partsLabel = button("", 6, 202, 158, function() end)
-local lastCount = 0
-table.insert(connections, RunService.Heartbeat:Connect(function()
-    if os.clock() - lastCount < 0.5 then return end
-    lastCount = os.clock()
-    if Model.index == 4 then
-        local have = ballsActive and #controlledBalls or #collectUnanchored()
-        partsLabel.Text = "парты " .. have .. " / ~" .. Model.estimate(controlledBalls)
-    else
-        partsLabel.Text = "парты " .. #controlledBalls
+-- поле Mod, кнопка Loop Mod и список всех фигур
+local modBox = Instance.new("TextBox")
+modBox.Size = UDim2.new(0, 248, 0, 24)
+modBox.Position = UDim2.new(0, 6, 0, 202)
+modBox.Text = ""
+modBox.PlaceholderText = "название (напиши ModPart)"
+modBox.ClearTextOnFocus = false
+modBox.Parent = window
+styleButton(modBox)
+
+local listWindow = Instance.new("Frame")
+listWindow.Size = UDim2.new(0, 240, 0, 260)
+listWindow.Position = UDim2.new(0.5, -120, 0.5, -130)
+listWindow.Visible = false
+listWindow.Active = true
+listWindow.Draggable = true
+listWindow.Parent = ballsGui
+styleElement(listWindow)
+
+local listClose = Instance.new("TextButton")
+listClose.Size = UDim2.new(1, -12, 0, 24)
+listClose.Position = UDim2.new(0, 6, 0, 6)
+listClose.Text = "Закрыть список"
+listClose.Parent = listWindow
+styleButton(listClose)
+listClose.Activated:Connect(function() listWindow.Visible = false end)
+
+local scroll = Instance.new("ScrollingFrame")
+scroll.Size = UDim2.new(1, -12, 1, -42)
+scroll.Position = UDim2.new(0, 6, 0, 36)
+scroll.BackgroundTransparency = 1
+scroll.BorderSizePixel = 0
+scroll.ScrollBarThickness = 4
+scroll.CanvasSize = UDim2.new(0, 0, 0, #MODS * 28)
+scroll.Parent = listWindow
+
+local function selectMod(name)
+    local found = false
+    for i, modelName_ in ipairs(Model.names) do
+        if modelName_ == name then
+            Model.index, Model.cycle, found = i, 1, true
+        end
     end
+    if not found then
+        Model.index, Model.cycle, Model.mod = 5, 1, name
+    end
+    modBox.Text = name
+    if not ballsActive or tpaMe then
+        tpaMe = false
+        startBalls()
+    end
+    update()
+end
+
+for i, mod in ipairs(MODS) do
+    local b = Instance.new("TextButton")
+    b.Size = UDim2.new(1, -8, 0, 24)
+    b.Position = UDim2.new(0, 2, 0, (i - 1) * 28 + 1)
+    b.Text = mod[1] .. " — " .. mod[2]
+    b.Parent = scroll
+    styleButton(b)
+    b.Activated:Connect(function()
+        listWindow.Visible = false
+        selectMod(mod[1])
+    end)
+end
+
+modBox:GetPropertyChangedSignal("Text"):Connect(function()
+    if string.lower(modBox.Text) == "modpart" then
+        listWindow.Visible = true
+    end
+end)
+
+-- Enter: создать фигуру по названию (можно первые буквы)
+modBox.FocusLost:Connect(function(enter)
+    local word = string.lower((string.gsub(modBox.Text, "%s+", "")))
+    if not enter or word == "" or word == "modpart" then return end
+    for _, mod in ipairs(MODS) do
+        if string.sub(string.lower(mod[1]), 1, #word) == word then
+            selectMod(mod[1])
+            return
+        end
+    end
+    modBox.Text = "нет такого названия"
+end)
+
+-- Loop Mod: фигуры сами меняются по очереди
+local loopOn, loopIndex, loopTime = false, 1, 0
+local loopBtn
+loopBtn = button("Loop Mod: off", 6, 230, 248, function()
+    loopOn = not loopOn
+    loopBtn.Text = loopOn and "Loop Mod: on" or "Loop Mod: off"
+    if loopOn then
+        loopIndex = 1
+        for i, mod in ipairs(MODS) do
+            if string.lower(mod[1]) == string.lower(modBox.Text) then loopIndex = i end
+        end
+        loopTime = os.clock()
+        selectMod(MODS[loopIndex][1])
+    end
+end)
+
+table.insert(connections, RunService.Heartbeat:Connect(function()
+    if not loopOn or os.clock() - loopTime < LOOP_TIME then return end
+    if not ballsActive or tpaMe then return end
+    loopTime = os.clock()
+    loopIndex = loopIndex % #MODS + 1
+    selectMod(MODS[loopIndex][1])
 end))
 
 update()
