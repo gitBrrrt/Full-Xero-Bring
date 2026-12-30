@@ -53,9 +53,9 @@ end
 
 -- ==================== МОДЕЛИ (незакрепленные детали) ====================
 local BALL_DISTANCE = 46
-local ARRIVE_HEIGHT = 30 -- куда детали прилетают сначала (над моим персонажем)
+local ARRIVE_HEIGHT = 60 -- куда детали прилетают сначала (над моим персонажем)
 local LOOP_TIME = 8 -- секунд на одну фигуру в Loop Mod
-local TPA_HEIGHT = 15 -- высота деталей над персонажем в TPA-Me
+local TPA_HEIGHT = 40 -- высота деталей над персонажем в TPA-Me
 local BALL_HEIGHT = 36 -- высота шарика над головой и под ногами
 local BALL_SPIN = 2 -- вращение шарика вокруг своей оси (радиан в секунду)
 local LONG_RATIO = 3 -- во сколько раз длина больше ширины, чтобы деталь стала мостиком
@@ -248,12 +248,39 @@ local function claimPart(part)
     }
 end
 
--- МОДЕЛИ: Magic / Galax / Pattern
+-- МОДЕЛИ
 local Model = { on = false, index = 1, cycle = 1, number = 1, gap = 20, -- gap: расстояние колец Galax от шара
-    names = { "Magic", "Galax", "Pattern", "Robot", "Mod" }, cycles = { 1, 2, 2, 2, 1 },
+    names = { "Galax", "Robot", "The Dead", "The Wing Angel", "Mod" }, cycles = { 2, 2, 2, 2, 1 },
     robot = 40,       -- размер робота (меняется кнопками distance)
     handGap = 13,     -- на сколько студов руки ниже моих ног
     platformY = nil } -- высота верха платформы
+
+-- соседние в пространстве точки идут подряд: любое число деталей ложится равномерно
+local function evenOrder(points)
+    local lo, hi = points[1].p, points[1].p
+    for _, q in ipairs(points) do lo, hi = lo:Min(q.p), hi:Max(q.p) end
+    local size = hi - lo
+    local scale = 127 / math.max(size.X, size.Y, size.Z, 0.001)
+    local function key(p)
+        local v = (p - lo) * scale
+        local x, y, z = math.floor(v.X), math.floor(v.Y), math.floor(v.Z)
+        local k = 0
+        for bit = 6, 0, -1 do
+            local m = 2 ^ bit
+            k = k * 8 + math.floor(x / m) % 2 * 4 + math.floor(y / m) % 2 * 2 + math.floor(z / m) % 2
+        end
+        return k
+    end
+    local list = {}
+    for i, q in ipairs(points) do list[i] = { key(q.p), i, q } end
+    table.sort(list, function(a, b)
+        if a[1] ~= b[1] then return a[1] < b[1] end
+        return a[2] < b[2]
+    end)
+    local out = {}
+    for i, v in ipairs(list) do out[i] = v[3] end
+    return out
+end
 
 -- РЫЦАРЬ-ОБОЛОЧКА: точки только на внешней поверхности, внутри пусто
 -- координаты фигуры: Vector3(x, y, вперед)
@@ -435,7 +462,7 @@ local function getShell()
     local c = shellCache[key]
     if not c then
         local body, fingers, hand = buildShell(Model.cycle, gap)
-        c = { body = body, fingers = fingers, hand = hand }
+        c = { body = evenOrder(body), fingers = fingers, hand = hand }
         shellCache = { [key] = c }
     end
     return c
@@ -510,7 +537,8 @@ local MODS = {
     { "Infinity", "Бесконечность" }, { "Sword", "Меч" }, { "Shield", "Щит" }, { "House", "Дом" },
     { "Tree", "Дерево" },
     { "Chicken", "Курица" }, { "Pig", "Свинья" }, { "Chick", "Цыпленок" }, { "Duck", "Утка" },
-    { "Magic", "Шары с лучами" }, { "Galax", "Планета с кольцами" }, { "Pattern", "Узор из шаров" }, { "Robot", "Рыцарь" },
+    { "Galax", "Планета с кольцами" }, { "Robot", "Рыцарь" },
+    { "The Dead", "Смерть и крест" }, { "The Wing Angel", "Крылья и ангел с глазом" },
 }
 Model.mod = "Sphere"
 Model.modSize = 20
@@ -612,7 +640,7 @@ local function animal(ovals, lines)
             end
         end
     end
-    return points
+    return evenOrder(points)
 end
 
 local function bothSides(lines, make)
@@ -777,6 +805,246 @@ local function drawMod(items, move, hrp, base)
     end
 end
 
+-- ==================== THE DEAD и THE WING ANGEL (только оболочка) ====================
+local shapeCache = {}
+
+local function newShape()
+    local solids, extra = {}, {}
+    local S = {}
+    local function tube(a, b, ra, rb, flat)
+        table.insert(solids, { a = a, u = (b - a).Unit, len = (b - a).Magnitude, ra = ra, rb = rb, flat = flat or 1 })
+    end
+    S.tube = tube
+    function S.ball(c, r, keep)
+        table.insert(solids, { a = c, len = 0, ra = r, rb = r, flat = 1, keep = keep })
+    end
+    function S.line(...) -- контур
+        local pts = { ... }
+        for i = 1, #pts - 1 do
+            local d = pts[i + 1] - pts[i]
+            local n = d:Cross(V(0, 1, 0))
+            if n.Magnitude < 0.01 then n = V(1, 0, 0) end
+            local count = math.max(1, math.ceil(d.Magnitude / 1.1))
+            for j = 1, count do
+                table.insert(extra, { p = pts[i] + d * ((j - 0.5) / count), t = d.Unit, n = n.Unit })
+            end
+        end
+    end
+    function S.ring(c, r)
+        local pts = {}
+        for i = 0, 24 do
+            local a = i / 24 * math.pi * 2
+            pts[i + 1] = c + V(math.cos(a) * r, math.sin(a) * r, 0)
+        end
+        S.line(table.unpack(pts))
+    end
+    function S.build() -- только наружные точки
+        local out = {}
+        local function inside(p, own)
+            for _, s in ipairs(solids) do
+                if s ~= own then
+                    local q = p - s.a
+                    if s.len > 0 then
+                        local t = q:Dot(s.u) / s.len
+                        if t > 0 and t < 1 then
+                            q = q - s.u * (t * s.len)
+                            q = V(q.X, q.Y, q.Z / s.flat)
+                            if q.Magnitude < (s.ra + (s.rb - s.ra) * t) * 0.93 then return true end
+                        end
+                    elseif q.Magnitude < s.ra * 0.93 then
+                        return true
+                    end
+                end
+            end
+            return false
+        end
+        for _, s in ipairs(solids) do
+            if s.len > 0 then
+                local e1 = s.u:Cross(V(0, 0, 1))
+                if e1.Magnitude < 0.1 then e1 = s.u:Cross(V(1, 0, 0)) end
+                e1 = e1.Unit
+                local e2 = s.u:Cross(e1)
+                local count = math.ceil(math.pi * (s.ra + s.rb) * s.len * (1 + s.flat) / 2 / DENSITY)
+                for i = 1, count do
+                    local t = (i - 0.5) / count
+                    local o = e1 * math.cos(i * GOLDEN) + e2 * math.sin(i * GOLDEN)
+                    local r = o * (s.ra + (s.rb - s.ra) * t)
+                    local p = s.a + s.u * (s.len * t) + V(r.X, r.Y, r.Z * s.flat)
+                    if not inside(p, s) then table.insert(out, { p = p, t = s.u, n = o.Unit }) end
+                end
+            else
+                local count = math.ceil(4 * math.pi * s.ra * s.ra / DENSITY)
+                for i = 1, count do
+                    local y = 1 - 2 * (i - 0.5) / count
+                    local k = math.sqrt(math.max(0, 1 - y * y))
+                    local d = V(math.cos(i * GOLDEN) * k, y, math.sin(i * GOLDEN) * k)
+                    local p = s.a + d * s.ra
+                    local side = d:Cross(V(0, 1, 0))
+                    if side.Magnitude < 0.01 then side = V(1, 0, 0) end
+                    if (not s.keep or s.keep(d)) and not inside(p, s) then
+                        table.insert(out, { p = p, t = side.Unit, n = d })
+                    end
+                end
+            end
+        end
+        for _, q in ipairs(extra) do table.insert(out, q) end
+        return out
+    end
+    return S
+end
+
+local function hoodOpen(d) return not (d.Z > 0.55 and d.Y < 0.5) end -- дырка капюшона спереди
+
+local function buildDead(cycle)
+    local S = newShape()
+    if cycle == 1 then -- смерть с косой
+        S.tube(V(0, 0, 0), V(0, 18, 0), 9, 5.5, 0.6)
+        S.tube(V(0, 18, 0), V(0, 31, 0), 5.5, 7.5, 0.55)
+        S.ball(V(0, 36, 0), 5, hoodOpen)
+        S.tube(V(0, 36, -2), V(0, 43, -1), 3.5, 0.3)                    -- острый капюшон
+        S.tube(V(-6, 30, 0), V(-11, 24, 3), 2.6, 2.2)
+        S.tube(V(-11, 24, 3), V(-12, 28, 8), 2.2, 2.6)
+        S.ball(V(-12, 28, 8.5), 1.5)
+        S.tube(V(6, 30, 0), V(10, 22, 1), 2.6, 2.4)
+        S.tube(V(10, 22, 1), V(11, 15, 2), 2.4, 3)
+        S.line(V(-6, 1, 9), V(-14, 42, 8))                              -- древко
+        S.line(V(-14, 42, 8), V(-19, 45, 8), V(-25, 42, 8), V(-29, 33, 8), V(-23, 39, 8), V(-18, 40, 8), V(-13.6, 39, 8)) -- лезвие
+        S.line(V(-14, 42, 8), V(-12.5, 46, 8), V(-13.5, 42.5, 8))
+        for i = 0, 5 do                                                 -- рваный плащ в сторону
+            local y = 17 - i * 3
+            S.line(V(-6, y + 2, -1), V(-13 - i, y, -2), V(-17 - i, y + 2, -2), V(-23 - (i % 3) * 3, y, -3), V(-14 - i, y - 2, -2), V(-7, y - 2, -1))
+        end
+    else -- крест
+        local function beam(a, b, r)
+            local side = (b - a).Unit:Cross(V(0, 0, 1)) * r
+            for _, f in ipairs({ -r, r }) do
+                local o = V(0, 0, f)
+                S.line(a + side + o, b + side + o, b - side + o, a - side + o, a + side + o)
+                S.line(a + o, b + o)
+            end
+            for _, c in ipairs({ a + side, a - side, b + side, b - side }) do
+                S.line(c - V(0, 0, r), c + V(0, 0, r))
+            end
+        end
+        beam(V(0, 0, 0), V(0, 46, 0), 1.6)
+        beam(V(-5, 40, 0), V(5, 40, 0), 1.6)
+        beam(V(-12, 32, 0), V(12, 32, 0), 1.8)
+        beam(V(-7, 16, 0), V(7, 11, 0), 1.6)
+    end
+    return S.build()
+end
+
+local function buildAngel(cycle)
+    local S = newShape()
+    if cycle == 1 then -- только 6 крыльев
+        -- угол крыла и размер; для 8 крыльев добавь { -75, 0.75 }
+        for _, wing in ipairs({ { 48, 1 }, { 14, 0.95 }, { -45, 0.85 } }) do
+            local a, size = math.rad(wing[1]), wing[2]
+            for _, s in ipairs({ -1, 1 }) do
+                local function w(x, y)
+                    x, y = x * size, y * size
+                    return V(s * (3 + x * math.cos(a) - y * math.sin(a)), x * math.sin(a) + y * math.cos(a), 0)
+                end
+                S.line(w(0, 0), w(7, 3.5), w(15, 4), w(27, 9))
+                S.line(w(0, -1.5), w(7, 1.5), w(15, 2), w(27, 9))
+                for i = 1, 7 do
+                    local x = i * 3.1
+                    local y = x < 15 and x * 0.27 or 4 + (x - 15) * 0.4
+                    local len = 3 + i * 0.6
+                    S.line(w(x - 1.6, y - 1), w(x + len * 0.5, y - len), w(x + len, y - len * 0.9), w(x + 1.4, y - 0.5))
+                end
+            end
+        end
+    else -- человек с глазом, рука над моей головой держит солнце
+        S.tube(V(0, 0, 0), V(0, 20, 0), 7, 4.5, 0.6)
+        S.tube(V(0, 20, 0), V(0, 30, 0), 4.5, 7, 0.55)
+        S.tube(V(0, 30, 0), V(0, 33, 0), 7, 2.5, 0.55)
+        local head = V(0, 37, 0)
+        S.ring(head, 7.5)                                               -- нимб
+        S.ring(head, 9)
+        local top, low = {}, {}
+        for i = 0, 10 do
+            local x = -5 + i
+            local h = 2.4 * (1 - (x / 5) ^ 2)
+            top[i + 1] = head + V(x, h, 1)
+            low[i + 1] = head + V(x, -h * 0.8, 1)
+        end
+        S.line(table.unpack(top))
+        S.line(table.unpack(low))
+        S.ring(head + V(0, 0, 1), 1.8)
+        S.ring(head + V(0, 0, 1), 0.7)
+        S.line(head + V(0, 9, 0), head + V(0, 15, 0))                   -- лучи
+        S.line(head - V(9, 0, 0), head - V(14, 0, 0))
+        S.line(head + V(9, 0, 0), head + V(14, 0, 0))
+        S.tube(V(-6, 29, 0), V(-8, 20, 1), 2.2, 1.8)                    -- опущенная рука
+        S.tube(V(-8, 20, 1), V(-8, 13, 2), 1.8, 2)
+        S.tube(V(6, 30, 0), V(12, 39, 6), 2.2, 1.8)                     -- поднятая рука
+        S.tube(V(12, 39, 6), V(2, 45, 16), 1.8, 1.2)
+        for i = 0, 3 do                                                 -- пальцы
+            S.line(V(2, 45, 16), V(-2, 45.5, 13.6 + i * 1.6), V(-3.5, 48, 13.6 + i * 1.6))
+        end
+        S.ball(V(0, 52, 16), 3.5)                                       -- солнце
+        for i = 0, 7 do
+            local a = i / 8 * math.pi * 2
+            local d = V(math.cos(a), math.sin(a), 0)
+            S.line(V(0, 52, 16) + d * 4.5, V(0, 52, 16) + d * 7)
+        end
+    end
+    return S.build()
+end
+
+-- раскладывает детали по точкам поверхности
+local function spreadShell(items, move, points, toWorld, dirToWorld)
+    for i, item in ipairs(items) do
+        local q = points[math.floor((i - 0.5) / #items * #points) + 1]
+        local pos = toWorld(q.p)
+        local n = dirToWorld(q.n)
+        local t = dirToWorld(q.t)
+        t = t - n * t:Dot(n)
+        if t.Magnitude < 0.01 then t = n:Cross(V(0, 1, 0)) end
+        if t.Magnitude < 0.01 then t = n:Cross(V(1, 0, 0)) end
+        local axes = {}
+        axes[item.longAxis] = t.Unit
+        axes[item.thinAxis] = n
+        local m = 6 - item.longAxis - item.thinAxis
+        axes[m] = axes[m % 3 + 1]:Cross(axes[(m + 1) % 3 + 1])
+        move(item, pos, CFrame.fromMatrix(pos, axes[1], axes[2], axes[3]) * item.turn:Inverse())
+    end
+end
+
+-- координаты фигуры: (x, y, вперед). Фигура стоит сзади меня
+local function drawSpecial(name, items, move, hrp, base)
+    local key = name .. Model.cycle
+    if not shapeCache[key] then
+        local build = name == "The Dead" and buildDead or buildAngel
+        shapeCache[key] = evenOrder(build(Model.cycle))
+    end
+    local k = Model.robot / 40
+    local origin, anchor = V(0, 0, 0), hrp.Position
+    local frame = base.Rotation + hrp.Position
+
+    local function flip(v) return V(v.X, v.Y, -v.Z) end
+    local function dirToWorld(d) return frame:VectorToWorldSpace(flip(d)) end
+
+    if name == "The Wing Angel" and Model.cycle == 1 then -- крылья за спиной
+        anchor = frame * V(0, 4, 5)
+    elseif name == "The Wing Angel" then -- солнце над моей головой
+        origin = V(0, 52, 16)
+        anchor = hrp.Position + V(0, 6 + 8 * k, 0)
+    else
+        anchor = frame * V(0, -3, 18 * k)
+    end
+    local flap = math.sin(os.clock() * 2.5) * 0.25
+
+    local function toWorld(p)
+        if name == "The Wing Angel" and Model.cycle == 1 then
+            p = V(p.X, p.Y, p.Z + math.abs(p.X) * flap)
+        end
+        return anchor + dirToWorld(p - origin) * k
+    end
+    spreadShell(items, move, shapeCache[key], toWorld, dirToWorld)
+end
+
 function Model.draw(items, move, hrp, spin)
     local k = BALL_DISTANCE / 46 -- кнопки distance меняют и размер модели
     local now = os.clock()
@@ -817,41 +1085,17 @@ function Model.draw(items, move, hrp, spin)
         return
     end
 
-    if Model.index == 4 then
+    local current = Model.names[Model.index]
+    if current == "Robot" then
         drawRobot(items, move, hrp, base)
         return
     end
+    if current == "The Dead" or current == "The Wing Angel" then
+        drawSpecial(current, items, move, hrp, base)
+        return
+    end
 
-    if Model.index == 1 then -- Magic: 10 шаров + 2 огромных, все соединены палками
-        local c = hrp.Position
-        local top = c + Vector3.new(0, BALL_HEIGHT, 0)
-        local bottom = c - Vector3.new(0, BALL_HEIGHT, 0)
-        local centers = {}
-        local segments = { { top, bottom } }
-        for i = 1, 10 do
-            local a = spin + i * math.pi / 5
-            centers[i] = c + Vector3.new(math.cos(a) * BALL_DISTANCE, 0, math.sin(a) * BALL_DISTANCE)
-            table.insert(segments, { centers[i], top })
-            table.insert(segments, { centers[i], bottom })
-        end
-
-        local rest = lines(items, segments) -- палки в лучи, остальное в шары
-        local small, big = {}, { {}, {} }
-        for i, item in ipairs(rest) do
-            local slot = (i - 1) % 20 -- 10 мест маленьким шарам, по 5 огромным
-            if slot < 10 then
-                small[slot + 1] = small[slot + 1] or {}
-                table.insert(small[slot + 1], item)
-            else
-                table.insert(big[slot % 2 + 1], item)
-            end
-        end
-        for i, part in pairs(small) do
-            sphere(part, centers[i], math.clamp(math.sqrt(#part) * 0.8, 1.5, 5))
-        end
-        sphere(big[1], top, math.clamp(math.sqrt(#big[1]) * 1.5, 6, 14))
-        sphere(big[2], bottom, math.clamp(math.sqrt(#big[2]) * 1.5, 6, 14))
-    elseif Model.index == 2 then -- Galax: пустой внутри шар + кольца
+    if Model.names[Model.index] == "Galax" then -- Galax: пустой внутри шар + кольца
         local center = hrp.Position -- центр шара в моем персонаже
         local R = 16
         local grow = Model.gap / 20 -- растут только кольца и палка
@@ -878,49 +1122,6 @@ function Model.draw(items, move, hrp, spin)
             local perRing = math.ceil(#ring / #radii)
             local a = math.floor((i - 1) / #radii) / perRing * math.pi * 2 + t
             move(item, (plane * CFrame.new(math.cos(a) * radii[n], 0, math.sin(a) * radii[n])).Position)
-        end
-    else -- Pattern: 6 шаров, соединенных палками
-        local c = hrp.Position
-        local function around(angle, radius)
-            return c + Vector3.new(math.cos(angle) * radius, 1, math.sin(angle) * radius)
-        end
-        local centers, segments = {}, {}
-        for i = 1, 4 do centers[i] = around(spin + i * math.pi / 2, BALL_DISTANCE) end
-        centers[5] = c + Vector3.new(0, BALL_HEIGHT, 0)
-        centers[6] = c - Vector3.new(0, BALL_HEIGHT, 0)
-        local function link(a, b)
-            table.insert(segments, { a, b })
-        end
-        if Model.cycle == 1 then
-            for i = 1, 6 do -- сначала палки от всех шаров в моего персонажа
-                link(centers[i], c)
-            end
-            for i = 1, 4 do
-                link(centers[i], centers[i % 4 + 1])
-                link(centers[i], centers[5])
-                link(centers[i], centers[6])
-            end
-        else -- круг, шары, еще круг
-            local inner, outer = BALL_DISTANCE * 0.4, BALL_DISTANCE * 1.5
-            for i = 1, 4 do
-                local a = spin + i * math.pi / 2
-                link(around(a, inner), centers[i])
-                link(centers[i], around(a, outer))
-                link(centers[i], centers[5])
-                link(centers[i], centers[6])
-            end
-            for _, radius in ipairs({ inner, outer }) do
-                for i = 0, 11 do
-                    link(around(spin + i * math.pi / 6, radius), around(spin + (i + 1) * math.pi / 6, radius))
-                end
-            end
-        end
-        local rest = lines(items, segments)
-        local radius = math.clamp(math.sqrt(#rest / 6) * 0.8, 2, 8)
-        for b = 1, 6 do
-            local part = {}
-            for i = b, #rest, 6 do table.insert(part, rest[i]) end
-            sphere(part, centers[b], radius)
         end
     end
 end
@@ -1147,9 +1348,9 @@ local function update()
     modelName.Text = Model.index == 5 and Model.mod or Model.names[Model.index]
     cycleName.Text = "cycle " .. Model.cycle
     local dist = BALL_DISTANCE
-    if Model.index == 2 then dist = Model.gap elseif Model.index == 4 then dist = Model.robot elseif Model.index == 5 then dist = Model.modSize end
+    if Model.index == 1 then dist = Model.gap elseif Model.index >= 2 and Model.index <= 4 then dist = Model.robot elseif Model.index == 5 then dist = Model.modSize end
     gapName.Text = "distance " .. dist
-    speedName.Text = Model.index == 4 and "speed —" or ("speed " .. BALL_SPIN)
+    speedName.Text = (Model.index >= 2 and Model.index <= 4) and "speed —" or ("speed " .. BALL_SPIN)
     onBtn.Text = (ballsActive and not tpaMe) and "Model: on" or "Model: off"
     tpaBtn.Text = tpaMe and "TPA-Me: on" or "TPA-Me: off"
 end
@@ -1208,11 +1409,11 @@ local function hold(btn, action, accelerate)
 end
 
 local function distance(delta)
-    if Model.index == 2 then
+    if Model.index == 1 then
         Model.gap = math.clamp(Model.gap + delta, 5, 300)
     elseif Model.index == 5 then
         Model.modSize = math.clamp(Model.modSize + delta, 4, 300)
-    elseif Model.index == 4 then
+    elseif Model.index >= 2 and Model.index <= 4 then
         Model.robot = math.clamp(Model.robot + delta, 10, 300)
     else
         BALL_DISTANCE = math.clamp(BALL_DISTANCE + delta, 6, 300)
@@ -1220,9 +1421,9 @@ local function distance(delta)
     update()
 end
 local function speed(delta)
-    if Model.index == 4 then return end -- в роботе скорость не работает
+    if Model.index >= 2 and Model.index <= 4 then return end -- в фигурах скорость не работает
     BALL_SPIN = math.clamp(BALL_SPIN + delta, 0, 5000)
-    BALL_SPEED = BALL_SPIN * 15 -- круг у Magic и Pattern
+    BALL_SPEED = BALL_SPIN * 15 
     update()
 end
 local empty = function() end
@@ -1329,7 +1530,7 @@ modBox.FocusLost:Connect(function(enter)
     local word = string.lower((string.gsub(modBox.Text, "%s+", "")))
     if not enter or word == "" or word == "modpart" then return end
     for _, mod in ipairs(MODS) do
-        if string.sub(string.lower(mod[1]), 1, #word) == word then
+        if string.sub(string.lower((string.gsub(mod[1], " ", ""))), 1, #word) == word then
             selectMod(mod[1])
             return
         end
